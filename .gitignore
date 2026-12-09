@@ -1,0 +1,22 @@
+# SwiftPM & Xcode
+.build/
+.swiftpm/
+build/
+DerivedData/
+*.xcodeproj
+*.xcworkspace
+
+# macOS
+.DS_Store
+
+# Local secrets & OAuth credentials (NEVER commit)
+.env
+.env.*
+client_secret*.json
+*credentials*.json
+*token*.json
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+secrets/
+local_secrets/
