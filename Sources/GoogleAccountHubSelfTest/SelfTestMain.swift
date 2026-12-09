@@ -209,7 +209,10 @@ struct SelfTestMain {
         try expect(normal.storageQuota.usageBytes == 450_000_000_000, "usage bytes")
         try expect(normal.storageQuota.usageInDriveBytes == 350_000_000_000, "usageInDrive bytes")
         try expect(normal.storageQuota.usageInDriveTrashBytes == 10_000_000_000, "usageInDriveTrash bytes")
+        try expect(normal.storageQuota.otherServicesBytes == 100_000_000_000, "otherServicesBytes derived")
         try expect(normal.storageQuota.usagePercent != nil, "usage percent computed")
+        try expect(ByteFormatter.formatGoogleOne(21_990_232_555_520) == "20 TB", "20 TB Google One format")
+        try expect(ByteFormatter.formatGoogleOne(32_985_348_833_280) == "30 TB", "30 TB Google One format")
 
         let noLimitJSON = """
         {

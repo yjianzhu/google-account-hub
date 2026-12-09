@@ -6,7 +6,7 @@ struct CLIOptions {
     var credentialsPath: String?
     var clientID: String?
     var clientSecret: String?
-    var scope: GoogleDriveScope = .appdata
+    var scope: GoogleDriveScope = .file
     var accountCount: Int = 1
     var loginHint: String?
     var expectedSub: String?
@@ -308,8 +308,9 @@ struct Phase0CLI {
                                       (or set env GAHUB_OAUTH_CREDENTIALS_PATH)
           --client-id <id>            OAuth Client ID (alternative to --credentials; env GAHUB_CLIENT_ID)
           --client-secret <secret>    OAuth Client Secret (optional; env GAHUB_CLIENT_SECRET)
-          --scope <name>              Drive scope to test: appdata (default, Non-Sensitive),
-                                      file (Non-Sensitive), metadata-readonly (Restricted)
+          --scope <name>              Drive scope to test: file (default, Non-Sensitive, verified),
+                                      appdata (Non-Sensitive; returns 403 on about.get),
+                                      metadata-readonly (Restricted)
           --accounts <1..10>          Number of accounts to verify sequentially (default: 1; use 2 for Phase 0)
           --login-hint <email>        Optional email hint (applied when --accounts 1)
           --expected-sub <sub_id>     Optional expected Google sub to test anti-mix-up rejection

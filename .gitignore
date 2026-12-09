@@ -19,4 +19,5 @@ client_secret*.json
 *.sqlite-wal
 *.sqlite-shm
 secrets/
+local/
 local_secrets/

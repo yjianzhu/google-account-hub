@@ -26,6 +26,14 @@ public struct DriveStorageQuota: Codable, Sendable, Equatable {
         }
         return (Double(usage) / Double(limit)) * 100.0
     }
+
+    /// Derived non-Drive Google storage usage (Gmail + Google Photos + other services) from official Drive API totals.
+    public var otherServicesBytes: Int64? {
+        guard let total = usageBytes, let drive = usageInDriveBytes else {
+            return nil
+        }
+        return max(0, total - drive)
+    }
 }
 
 public struct DriveAboutResult: Codable, Sendable, Equatable {
@@ -69,6 +77,28 @@ public enum ByteFormatter {
         formatter.allowedUnits = [.useMB, .useGB, .useTB]
         formatter.includesUnit = true
         return formatter.string(fromByteCount: bytes)
+    }
+
+    /// Formats bytes using Google One's display convention (1024-base binary units labeled MB/GB/TB,
+    /// e.g. 21,990,232,555,520 bytes -> "20 TB", 32,985,348,833,280 bytes -> "30 TB").
+    public static func formatGoogleOne(_ bytes: Int64) -> String {
+        let value = Double(bytes)
+        let tb: Double = 1_099_511_627_776
+        let gb: Double = 1_073_741_824
+        let mb: Double = 1_048_576
+        if value >= tb {
+            let num = value / tb
+            return num.truncatingRemainder(dividingBy: 1) < 0.005
+                ? String(format: "%.0f TB", num)
+                : String(format: "%.2f TB", num)
+        } else if value >= gb {
+            let num = value / gb
+            return num.truncatingRemainder(dividingBy: 1) < 0.005
+                ? String(format: "%.0f GB", num)
+                : String(format: "%.2f GB", num)
+        } else {
+            return String(format: "%.2f MB", value / mb)
+        }
     }
 
     /// Formats bytes using binary (IEC, base 1024) units (MiB / GiB / TiB).

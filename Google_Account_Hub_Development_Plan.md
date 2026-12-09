@@ -138,9 +138,9 @@
 
 **v0.2 确定方案：**
 
-1. **Drive 最小 Scope 改用 Non-Sensitive 级别**：优先验证 **`https://www.googleapis.com/auth/drive.appdata`**（次选同样为 Non-Sensitive 的 `https://www.googleapis.com/auth/drive.file`）。`drive.appdata` 仅允许读写应用专属隐藏配置目录，**完全无法看到用户任何个人文件或文件名**，权限比 `drive.metadata.readonly` 更小且属于 Non-Sensitive。
-2. **OAuth 应用配置**：在自用 GCP 项目中创建 **`Desktop app`** 类型 OAuth Client，将 OAuth Consent Screen 切换为 **`In Production`**（纯 Non-Sensitive Scope 供个人自用无需提交验证，即可彻底摆脱 7 天 Refresh Token 强制过期）。
-3. **严格增量授权**：默认基础连接仅申请 `openid email profile https://www.googleapis.com/auth/drive.appdata`；仅在用户针对某个拥有 GCP 资源的账号手动开启“连接 GCP”时，才增量申请 GCP 只读 Scope（`cloudplatformprojects.readonly`、`cloud-billing.readonly`、`compute.readonly`、`bigquery.readonly`）。
+1. **Drive 最小 Scope 锁定为 Non-Sensitive 级别 `drive.file`（Phase 0 实测验证）**：实测 `drive.appdata` 调用 `about.get` 返回 `403 insufficientPermissions`，而同样属于 **Non-Sensitive** 的 **`https://www.googleapis.com/auth/drive.file`** 可在 `In Production` 模式下免审核获取完整 `storageQuota` 与长期可刷新的 `refresh_token`，且不会访问用户全盘文件。
+2. **OAuth 应用配置**：在自用 GCP 项目中创建 **`Desktop app`** 类型 OAuth Client，将 OAuth Consent Screen 切换为 **`In Production`**（纯 Non-Sensitive Scope 供个人自用无需提交验证，彻底摆脱 7 天 Refresh Token 强制过期）。
+3. **严格增量授权**：默认基础连接仅申请 `openid email profile https://www.googleapis.com/auth/drive.file`；仅在用户针对某个拥有 GCP 资源的账号手动开启“连接 GCP”时，才增量申请 GCP 只读 Scope（`cloudplatformprojects.readonly`、`cloud-billing.readonly`、`compute.readonly`、`bigquery.readonly`）。
 4. **Drive API 请求示例**：
 
 ```http
@@ -151,7 +151,7 @@ Authorization: Bearer <access_token>
 实现要求：
 - 必须显式传 `fields`，字节数统一用 `Int64` 存储（API 返回字符串需安全解析）。
 - 缺失 `limit` 不代表无限容量，按官方语义展示为“无固定上限/由组织管理”，不伪造百分比。
-- UI 明确采用十进制 GB/TB 口径与 Google One 页面保持视觉一致（或在 Tooltip 中同时标注 GiB）。
+- UI 按 Google One 口径（1024 进制数值标为 `GB / TB`，实测 `20 TB = 20 × 1024⁴`、`30 TB = 30 × 1024⁴`）展示容量，并在 Tooltip 中展示精确字节数。
 
 ### 3.2 GCP 官方 REST API 工程约束（V0.3）
 
