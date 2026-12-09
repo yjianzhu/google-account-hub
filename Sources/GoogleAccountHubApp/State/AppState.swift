@@ -7,43 +7,43 @@ import UniformTypeIdentifiers
 public enum SidebarSection: String, CaseIterable, Identifiable, Sendable {
     case overview
     case accounts
-    case subscriptions
     case storage
+    case subscriptions
     case cloud
     case family
     case aiQuota
     case alerts
-    case settings
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
         case .overview: return "总览"
-        case .accounts: return "账号中心"
-        case .subscriptions: return "订阅与付款"
-        case .storage: return "存储空间"
-        case .cloud: return "云资源 (GCP)"
+        case .accounts: return "账号"
+        case .storage: return "存储"
+        case .subscriptions: return "订阅"
+        case .cloud: return "云资源"
         case .family: return "家庭组"
-        case .aiQuota: return "AI 额度 (AGY)"
-        case .alerts: return "提醒中心"
-        case .settings: return "设置"
+        case .aiQuota: return "AI 额度"
+        case .alerts: return "提醒"
         }
     }
 
     public var systemImage: String {
         switch self {
         case .overview: return "square.grid.2x2"
-        case .accounts: return "person.crop.circle.badge.checkmark"
+        case .accounts: return "person.crop.circle"
+        case .storage: return "externaldrive"
         case .subscriptions: return "creditcard"
-        case .storage: return "externaldrive.connected.to.line.below"
         case .cloud: return "cloud"
         case .family: return "person.3"
         case .aiQuota: return "sparkles"
-        case .alerts: return "bell.badge"
-        case .settings: return "gearshape"
+        case .alerts: return "bell"
         }
     }
+
+    public static let primarySections: [SidebarSection] = [.overview, .accounts, .storage, .subscriptions]
+    public static let secondarySections: [SidebarSection] = [.cloud, .family, .aiQuota, .alerts]
 }
 
 @MainActor
@@ -60,6 +60,8 @@ final class AppState {
 
     var selectedSection: SidebarSection = .overview
     var selectedAccountID: String?
+    var isInspectorPresented: Bool = false
+    var showingSettingsSheet: Bool = false
     var snapshot: DashboardSnapshot
     var storageHistory: [StorageHistoryPoint] = []
 
@@ -97,7 +99,11 @@ final class AppState {
             self.exportService = exporter
             self.snapshot = (try? query.fetchDashboardSnapshot()) ?? .empty
 
+            // Silently bootstrap Desktop OAuth client from bundled Resources or workspace `local/`
+            // so the user can click "Browser Login" directly with zero manual JSON import.
+            bootstrapOAuthClientConfigIfNeeded()
             refreshOAuthConfigStatus()
+
             if selectedAccountID == nil {
                 selectedAccountID = snapshot.accountRows.first?.id
             }
@@ -120,6 +126,43 @@ final class AppState {
 
     var hasDemoAccounts: Bool {
         snapshot.accountRows.contains(where: \.account.isDemo)
+    }
+
+    var selectedRow: AccountDashboardRow? {
+        snapshot.accountRows.first(where: { $0.id == selectedAccountID })
+    }
+
+    /// Auto-discovers a local Desktop OAuth JSON from the `.app` bundle Resources (injected locally at build time, gitignored)
+    /// or from `./local/client_secret*.json`, encrypts it into Keychain-backed CredentialVault automatically.
+    @discardableResult
+    func bootstrapOAuthClientConfigIfNeeded() -> Bool {
+        if vault.hasOAuthClientConfig() {
+            return true
+        }
+
+        var candidateURLs: [URL] = []
+
+        if let bundled = Bundle.main.url(forResource: "oauth_client", withExtension: "json") {
+            candidateURLs.append(bundled)
+        }
+
+        let cwdLocal = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("local", isDirectory: true)
+        if let files = try? FileManager.default.contentsOfDirectory(at: cwdLocal, includingPropertiesForKeys: nil) {
+            let matching = files
+                .filter { $0.pathExtension.lowercased() == "json" && $0.lastPathComponent.hasPrefix("client_secret") }
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            candidateURLs.append(contentsOf: matching)
+        }
+
+        for url in candidateURLs {
+            if let config = try? GoogleOAuthConfig.loadFromGoogleCredentialsJSON(at: url) {
+                if (try? vault.saveOAuthClientConfig(config)) != nil {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     func runStartupChecks() async {
@@ -163,18 +206,18 @@ final class AppState {
     func showToast(_ message: String) {
         toastMessage = message
         Task {
-            try? await Task.sleep(for: .seconds(4))
+            try? await Task.sleep(for: .seconds(3.5))
             if toastMessage == message {
                 toastMessage = nil
             }
         }
     }
 
-    // MARK: - OAuth Client Config
+    // MARK: - OAuth Client Config (Advanced Fallback)
 
     func importOAuthCredentialsJSON() {
         let panel = NSOpenPanel()
-        panel.title = "选择 Google Desktop OAuth JSON 文件 (client_secret_*.json)"
+        panel.title = "选择 Google Desktop OAuth JSON 文件"
         panel.allowedContentTypes = [.json]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
@@ -191,7 +234,7 @@ final class AppState {
             try vault.saveOAuthClientConfig(config)
             refreshOAuthConfigStatus()
             errorMessage = nil
-            showToast("已导入并加密保存 Google Desktop OAuth 客户端配置。")
+            showToast("已更新并加密保存 OAuth 客户端配置")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -200,7 +243,7 @@ final class AppState {
     func saveManualOAuthClient(clientID: String, clientSecret: String) {
         let trimmedID = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedID.isEmpty else {
-            errorMessage = "Client ID 不能为空。"
+            errorMessage = "Client ID 不能为空"
             return
         }
         let trimmedSecret = clientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -212,7 +255,7 @@ final class AppState {
             try vault.saveOAuthClientConfig(config)
             refreshOAuthConfigStatus()
             errorMessage = nil
-            showToast("已加密保存 Google OAuth 客户端配置。")
+            showToast("已加密保存 OAuth 客户端配置")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -222,16 +265,27 @@ final class AppState {
         do {
             try vault.deleteOAuthClientConfig()
             refreshOAuthConfigStatus()
-            showToast("已清除本地保存的 OAuth 客户端配置。")
+            showToast("已清除本地 OAuth 客户端配置")
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
-    // MARK: - Interactive OAuth & Sync
+    // MARK: - One-Click Browser OAuth & Sync
 
     func authorizeAccount(targetAccountID: String? = nil, openInBrowser: Bool = true) {
         guard !isAuthorizing else { return }
+
+        if !oauthClientConfigured {
+            _ = bootstrapOAuthClientConfigIfNeeded()
+            refreshOAuthConfigStatus()
+        }
+        guard oauthClientConfigured else {
+            errorMessage = "未检测到内置或本地 OAuth 客户端配置，请先在设置中指定一次 client_secret_*.json。"
+            showingSettingsSheet = true
+            return
+        }
+
         isAuthorizing = true
         errorMessage = nil
         pendingAuthURL = nil
@@ -249,14 +303,15 @@ final class AppState {
                 isAuthorizing = false
                 pendingAuthURL = nil
                 selectedAccountID = account.id
+                isInspectorPresented = true
                 reloadSnapshot()
-                showToast("账号 \(account.displayName) 授权成功，正在拉取 Drive 容量…")
+                showToast("已连接 \(account.displayName)，正在同步 Drive 容量…")
                 await syncAccount(account.id)
             } catch {
                 isAuthorizing = false
                 pendingAuthURL = nil
                 if case LoopbackServerError.cancelled = error {
-                    showToast("已取消本次 OAuth 授权。")
+                    showToast("已取消浏览器授权")
                 } else {
                     errorMessage = error.localizedDescription
                 }
@@ -281,7 +336,7 @@ final class AppState {
                     revokeRemote: revokeRemote
                 )
                 reloadSnapshot()
-                showToast(revokeRemote ? "已断开连接并请求撤销 Google 授权。" : "已清除本地连接凭证。")
+                showToast(revokeRemote ? "已断开并请求撤销 Google 授权" : "已清除本地连接凭证")
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -300,11 +355,11 @@ final class AppState {
         let okCount = outcomes.filter { $0.status == .ok }.count
         let failCount = outcomes.count - okCount
         if outcomes.isEmpty {
-            showToast("当前没有已授权的真实账号可同步。")
+            showToast("暂无已授权账号可同步")
         } else if failCount == 0 {
-            showToast("全部同步完成：\(okCount) 个模块更新成功。")
+            showToast("已更新 \(okCount) 个账号的 Drive 容量")
         } else {
-            showToast("同步完成：\(okCount) 成功，\(failCount) 失败（已保留上次有效值）。")
+            showToast("同步完成：\(okCount) 成功，\(failCount) 失败")
         }
     }
 
@@ -318,12 +373,12 @@ final class AppState {
         reloadSnapshot()
         if let first = outcomes.first {
             if first.status == .ok {
-                showToast("Drive 容量已更新。")
+                showToast("Drive 容量已更新")
             } else {
                 errorMessage = first.errorMessage ?? "同步失败（\(first.status.displayTitle)）"
             }
         } else {
-            showToast("该账号尚未授权 Drive 连接，请先点击 OAuth 授权。")
+            showToast("该账号尚未授权，请先点击浏览器登录")
         }
     }
 
@@ -338,7 +393,7 @@ final class AppState {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(text, forType: .string)
-        showToast("已复制\(label)到剪贴板。")
+        showToast("已复制\(label)")
     }
 
     // MARK: - Manual CRUD Wrappers
@@ -366,7 +421,7 @@ final class AppState {
             )
             selectedAccountID = acc.id
             reloadSnapshot()
-            showToast("已创建本地账号档案：\(acc.displayName)")
+            showToast("已创建档案：\(acc.displayName)")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -376,7 +431,7 @@ final class AppState {
         do {
             try manualService.updateAccount(account)
             reloadSnapshot()
-            showToast("账号档案已保存。")
+            showToast("档案已保存")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -386,7 +441,7 @@ final class AppState {
         do {
             try manualService.deleteAccount(id: accountID)
             reloadSnapshot()
-            showToast("已删除该账号档案与关联凭证。")
+            showToast("已删除账号档案")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -399,7 +454,7 @@ final class AppState {
                 _ = try? await alertEngine.evaluateAllRules()
                 reloadSnapshot()
             }
-            showToast("订阅记录已保存。")
+            showToast("订阅已保存")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -409,7 +464,7 @@ final class AppState {
         do {
             try manualService.deleteSubscription(id: id)
             reloadSnapshot()
-            showToast("订阅记录已删除。")
+            showToast("订阅已删除")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -419,7 +474,7 @@ final class AppState {
         do {
             try manualService.upsertResourcePool(pool)
             reloadSnapshot()
-            showToast("存储池已保存。")
+            showToast("存储池已保存")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -429,7 +484,7 @@ final class AppState {
         do {
             try manualService.deleteResourcePool(id: id)
             reloadSnapshot()
-            showToast("存储池已删除。")
+            showToast("存储池已删除")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -439,7 +494,7 @@ final class AppState {
         do {
             try manualService.assignAccount(accountID, toStoragePoolID: poolID)
             reloadSnapshot()
-            showToast(poolID == nil ? "已取消共享存储池绑定。" : "已绑定到共享存储池并自动去重。")
+            showToast(poolID == nil ? "已设为独立存储" : "已归入共享存储池")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -459,7 +514,7 @@ final class AppState {
                 _ = try? await alertEngine.evaluateAllRules()
                 reloadSnapshot()
             }
-            showToast("已录入存储快照（来源标记为手工）。")
+            showToast("存储快照已保存")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -469,7 +524,7 @@ final class AppState {
         do {
             try manualService.upsertFamilyGroup(group)
             reloadSnapshot()
-            showToast("家庭组已保存。")
+            showToast("家庭组已保存")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -479,7 +534,7 @@ final class AppState {
         do {
             try manualService.deleteFamilyGroup(id: id)
             reloadSnapshot()
-            showToast("家庭组已删除。")
+            showToast("家庭组已删除")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -489,7 +544,7 @@ final class AppState {
         do {
             try manualService.upsertFamilyMember(member)
             reloadSnapshot()
-            showToast("家庭成员关系已更新。")
+            showToast("成员已更新")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -499,7 +554,7 @@ final class AppState {
         do {
             try manualService.removeFamilyMember(familyID: familyID, accountID: accountID)
             reloadSnapshot()
-            showToast("已移除家庭成员。")
+            showToast("已移除成员")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -512,7 +567,7 @@ final class AppState {
                 _ = try? await alertEngine.evaluateAllRules()
                 reloadSnapshot()
             }
-            showToast("GCP 赠金台账已保存。")
+            showToast("赠金记录已保存")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -522,7 +577,7 @@ final class AppState {
         do {
             try manualService.deleteGCPCredit(id: id)
             reloadSnapshot()
-            showToast("GCP 赠金记录已删除。")
+            showToast("赠金记录已删除")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -535,7 +590,7 @@ final class AppState {
             do {
                 let created = try await alertEngine.evaluateAllRules()
                 reloadSnapshot()
-                showToast(created.isEmpty ? "提醒规则检查完毕，无新增告警。" : "新增 \(created.count) 条提醒。")
+                showToast(created.isEmpty ? "检查完成，无新增提醒" : "新增 \(created.count) 条提醒")
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -550,19 +605,19 @@ final class AppState {
     func acknowledgeAllAlerts() {
         try? alertEngine.acknowledgeAll()
         reloadSnapshot()
-        showToast("所有提醒已标记为已读。")
+        showToast("已全部标为已读")
     }
 
     func exportSanitizedJSONWithPanel() {
         let panel = NSSavePanel()
-        panel.title = "导出脱敏 JSON 备份（不含任何 Token）"
+        panel.title = "导出脱敏 JSON 备份"
         panel.nameFieldStringValue = "google-account-hub-sanitized.json"
         panel.allowedContentTypes = [.json]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let data = try exportService.exportSanitizedJSON()
             try data.write(to: url, options: .atomic)
-            showToast("已导出脱敏 JSON 至 \(url.lastPathComponent)")
+            showToast("已导出 \(url.lastPathComponent)")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -570,14 +625,14 @@ final class AppState {
 
     func exportAccountsCSVWithPanel() {
         let panel = NSSavePanel()
-        panel.title = "导出账号汇总 CSV（不含任何 Token）"
+        panel.title = "导出账号汇总 CSV"
         panel.nameFieldStringValue = "google-account-hub-accounts.csv"
         panel.allowedContentTypes = [.commaSeparatedText]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let csv = try exportService.exportAccountsCSV()
             try Data(csv.utf8).write(to: url, options: .atomic)
-            showToast("已导出 CSV 至 \(url.lastPathComponent)")
+            showToast("已导出 \(url.lastPathComponent)")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -590,7 +645,7 @@ final class AppState {
                 _ = try? await alertEngine.evaluateAllRules()
                 reloadSnapshot()
             }
-            showToast("已载入虚构演示数据，可在「设置」中一键清除。")
+            showToast("已载入演示数据")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -600,7 +655,7 @@ final class AppState {
         do {
             try DemoFixtures.clear(from: db)
             reloadSnapshot()
-            showToast("已清除演示数据，真实账号未受影响。")
+            showToast("已清除演示数据")
         } catch {
             errorMessage = error.localizedDescription
         }

@@ -7,72 +7,66 @@ struct AlertsView: View {
     @State private var showUnreadOnly = false
 
     private var displayedAlerts: [AlertEventRecord] {
-        if showUnreadOnly {
-            return appState.snapshot.alerts.filter { $0.acknowledgedAt == nil }
-        }
-        return appState.snapshot.alerts
+        showUnreadOnly ? appState.snapshot.alerts.filter { $0.acknowledgedAt == nil } : appState.snapshot.alerts
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Toggle("仅看未读", isOn: $showUnreadOnly)
-                    Spacer()
-                    Button("立即扫描提醒规则") {
-                        appState.evaluateAlertsNow()
-                    }
-                    Button("全部标为已读") {
-                        appState.acknowledgeAllAlerts()
-                    }
-                    .disabled(appState.snapshot.summary.unacknowledgedAlertCount == 0)
-                }
-
                 if displayedAlerts.isEmpty {
-                    ContentUnavailableView(
-                        showUnreadOnly ? "暂无未读提醒" : "暂无历史提醒记录",
-                        systemImage: "bell.slash",
-                        description: Text("触发条件：OAuth 失效、Drive 使用率 ≥80%/90%、订阅续费/优惠或 GCP 赠金距到期 ≤7 天/1 天（24 小时去重冷却）。")
-                    )
-                    .padding(40)
+                    ContentUnavailableView {
+                        Label(showUnreadOnly ? "暂无未读提醒" : "暂无提醒记录", systemImage: "bell.slash")
+                    } description: {
+                        Text("OAuth 失效、存储超 80%/90%、续费或赠金临期时将自动通知。")
+                    }
+                    .padding(.vertical, 60)
                 } else {
-                    ForEach(displayedAlerts) { alert in
-                        HStack(alignment: .top, spacing: 12) {
-                            SeverityBadge(severity: alert.severity)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(alert.title)
-                                    .font(.subheadline.weight(.semibold))
-                                Text(alert.body)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text("触发时间：\(alert.createdAt.formatted(date: .abbreviated, time: .shortened))")
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
-                            }
-                            Spacer()
-                            if alert.acknowledgedAt == nil {
-                                Button("标为已读") {
-                                    appState.acknowledgeAlert(alert.id)
+                    HubCard(padding: 6) {
+                        VStack(spacing: 2) {
+                            ForEach(Array(displayedAlerts.enumerated()), id: \.element.id) { idx, alert in
+                                HStack(alignment: .center, spacing: 12) {
+                                    SeverityBadge(severity: alert.severity)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(alert.title).font(.subheadline.weight(.semibold))
+                                        Text(alert.body).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Text(DateDisplay.relative(alert.createdAt))
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                    if alert.acknowledgedAt == nil {
+                                        Button("已读") { appState.acknowledgeAlert(alert.id) }
+                                            .controlSize(.small)
+                                    }
                                 }
-                                .controlSize(.small)
-                            } else {
-                                Text("已读")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .opacity(alert.acknowledgedAt == nil ? 1.0 : 0.55)
+                                if idx < displayedAlerts.count - 1 {
+                                    Divider()
+                                }
                             }
                         }
-                        .padding(12)
-                        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
-                        .opacity(alert.acknowledgedAt == nil ? 1.0 : 0.65)
                     }
                 }
             }
-            .padding(20)
+            .padding(24)
         }
-        .navigationTitle("提醒中心")
+        .background(Color(nsColor: .windowBackgroundColor))
+        .navigationTitle("提醒")
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Toggle("仅看未读", isOn: $showUnreadOnly)
+                    .toggleStyle(.checkbox)
+                Button("立即检查") { appState.evaluateAlertsNow() }
+                Button("全部已读") { appState.acknowledgeAllAlerts() }
+                    .disabled(appState.snapshot.summary.unacknowledgedAlertCount == 0)
+            }
+        }
     }
 }
 
+/// Native macOS System Settings-style grouped Form.
 struct SettingsView: View {
     @Environment(AppState.self) private var appState
     @State private var manualClientID = ""
@@ -80,64 +74,38 @@ struct SettingsView: View {
     @State private var showManualEntry = false
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                oauthConfigCard
-                exportAndStorageCard
-                demoDataCard
-            }
-            .padding(20)
-        }
-        .navigationTitle("设置")
-    }
-
-    private var oauthConfigCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label("Google Desktop OAuth 客户端配置", systemImage: "key.viewfinder")
-                    .font(.headline)
-                Spacer()
-                StatusBadge(status: appState.oauthClientConfigured ? .ok : .notConfigured)
-            }
-
-            Text("使用 Phase 0 已验证的方案：Desktop app 客户端 + In Production + Non-Sensitive scope `drive.file`。凭证经 macOS Keychain 256-bit 主密钥 + AES-GCM 加密存储，磁盘零明文。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            if let cid = appState.configuredClientIDPreview {
-                Text("当前已导入 Client ID：\(cid)")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack(spacing: 10) {
-                Button {
-                    appState.importOAuthCredentialsJSON()
-                } label: {
-                    Label("导入 client_secret_*.json", systemImage: "doc.badge.plus")
+        Form {
+            Section("Google OAuth 登录配置") {
+                LabeledContent("状态") {
+                    StatusBadge(status: appState.oauthClientConfigured ? .ok : .notConfigured)
                 }
-                .buttonStyle(.borderedProminent)
-
-                Button(showManualEntry ? "收起手工填写" : "手工填写 Client ID") {
-                    showManualEntry.toggle()
-                }
-                .buttonStyle(.bordered)
-
-                if appState.oauthClientConfigured {
-                    Button("清除客户端配置", role: .destructive) {
-                        appState.clearOAuthClientConfig()
+                if let cid = appState.configuredClientIDPreview {
+                    LabeledContent("Client ID") {
+                        Text(cid)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     }
-                    .buttonStyle(.bordered)
                 }
-            }
-
-            if showManualEntry {
-                VStack(alignment: .leading, spacing: 8) {
-                    TextField("Client ID (*.apps.googleusercontent.com)", text: $manualClientID)
-                        .textFieldStyle(.roundedBorder)
-                    SecureField("Client Secret（Desktop app JSON 内提供）", text: $manualClientSecret)
-                        .textFieldStyle(.roundedBorder)
-                    Button("加密保存") {
+                HStack(spacing: 10) {
+                    Button("更换 OAuth JSON 文件…") {
+                        appState.importOAuthCredentialsJSON()
+                    }
+                    Button(showManualEntry ? "收起手工填写" : "手工填写…") {
+                        showManualEntry.toggle()
+                    }
+                    if appState.oauthClientConfigured {
+                        Spacer()
+                        Button("重置", role: .destructive) {
+                            appState.clearOAuthClientConfig()
+                        }
+                    }
+                }
+                if showManualEntry {
+                    TextField("Client ID", text: $manualClientID)
+                    SecureField("Client Secret", text: $manualClientSecret)
+                    Button("保存") {
                         appState.saveManualOAuthClient(clientID: manualClientID, clientSecret: manualClientSecret)
                         manualClientID = ""
                         manualClientSecret = ""
@@ -145,76 +113,38 @@ struct SettingsView: View {
                     }
                     .buttonStyle(.borderedProminent)
                 }
-                .padding(.top, 6)
-            }
-        }
-        .padding(16)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    private var exportAndStorageCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("本地存储与脱敏导出", systemImage: "externaldrive.badge.checkmark")
-                .font(.headline)
-
-            Text("数据库路径：\(appState.db.databasePath ?? "In-Memory")（SQLite WAL 模式）")
-                .font(.caption.monospaced())
-                .foregroundStyle(.secondary)
-
-            HStack(spacing: 10) {
-                Button {
-                    appState.exportSanitizedJSONWithPanel()
-                } label: {
-                    Label("导出脱敏 JSON", systemImage: "square.and.arrow.up")
-                }
-                .buttonStyle(.bordered)
-
-                Button {
-                    appState.exportAccountsCSVWithPanel()
-                } label: {
-                    Label("导出账号 CSV", systemImage: "tablecells")
-                }
-                .buttonStyle(.bordered)
-
-                Button {
-                    appState.revealDatabaseInFinder()
-                } label: {
-                    Label("在 Finder 中定位数据库", systemImage: "folder")
-                }
-                .buttonStyle(.bordered)
             }
 
-            Text("导出内容自动脱敏：仅包含账号档案、指标快照、订阅与提醒，显式排除 encrypted_credentials 与 app_secrets 表。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .padding(16)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    private var demoDataCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("虚构演示数据（Fixtures）", systemImage: "wand.and.stars")
-                .font(.headline)
-            Text("用于快速体验多账号总览、共享存储池去重、原币种订阅分组与提醒流；清除时仅移除演示记录，绝不影响真实已授权账号。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            HStack(spacing: 10) {
-                Button("载入演示数据") {
-                    appState.loadDemoData()
-                }
-                .buttonStyle(.bordered)
-
-                if appState.hasDemoAccounts {
-                    Button("一键清除演示数据", role: .destructive) {
-                        appState.clearDemoData()
+            Section("数据与脱敏导出") {
+                LabeledContent("本地数据库") {
+                    Button("在 Finder 中显示") {
+                        appState.revealDatabaseInFinder()
                     }
-                    .buttonStyle(.bordered)
+                }
+                HStack(spacing: 10) {
+                    Button("导出脱敏 JSON…") {
+                        appState.exportSanitizedJSONWithPanel()
+                    }
+                    Button("导出账号 CSV…") {
+                        appState.exportAccountsCSVWithPanel()
+                    }
+                }
+            }
+
+            Section("演示数据") {
+                HStack(spacing: 10) {
+                    Button("载入示例数据") {
+                        appState.loadDemoData()
+                    }
+                    if appState.hasDemoAccounts {
+                        Button("清除示例数据", role: .destructive) {
+                            appState.clearDemoData()
+                        }
+                    }
                 }
             }
         }
-        .padding(16)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
+        .formStyle(.grouped)
+        .navigationTitle("设置")
     }
 }

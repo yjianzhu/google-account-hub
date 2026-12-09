@@ -18,16 +18,17 @@ struct GoogleAccountHubApp: App {
         WindowGroup("Google Account Hub", id: "main") {
             MainRootView()
                 .environment(appState)
-                .frame(minWidth: 1020, minHeight: 680)
+                .frame(minWidth: 1000, minHeight: 660)
         }
-        .defaultSize(width: 1260, height: 820)
+        .defaultSize(width: 1200, height: 780)
+        .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(after: .newItem) {
-                Button("OAuth 授权添加 Google 账号") {
+                Button("浏览器登录添加 Google 账号") {
                     appState.authorizeAccount()
                 }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
-                .disabled(!appState.oauthClientConfigured || appState.isAuthorizing)
+                .disabled(appState.isAuthorizing)
 
                 Button("刷新全部账号") {
                     Task { await appState.syncAll() }
@@ -40,7 +41,7 @@ struct GoogleAccountHubApp: App {
         Settings {
             SettingsView()
                 .environment(appState)
-                .frame(width: 680, height: 520)
+                .frame(width: 560, height: 420)
         }
 
         MenuBarExtra {
@@ -52,7 +53,7 @@ struct GoogleAccountHubApp: App {
         } label: {
             let unread = appState.snapshot.summary.unacknowledgedAlertCount
             Label(
-                unread > 0 ? "Hub (\(unread))" : "Hub",
+                unread > 0 ? "\(unread)" : "Hub",
                 systemImage: unread > 0 ? "person.2.badge.key.fill" : "person.2.badge.key"
             )
         }
@@ -65,25 +66,56 @@ private struct MainRootView: View {
     var body: some View {
         @Bindable var state = appState
         NavigationSplitView {
-            List(SidebarSection.allCases, selection: $state.selectedSection) { section in
-                HStack {
-                    Label(section.title, systemImage: section.systemImage)
-                    Spacer()
-                    badgeCount(for: section)
+            VStack(spacing: 0) {
+                List(selection: $state.selectedSection) {
+                    Section("工作台") {
+                        ForEach(SidebarSection.primarySections) { section in
+                            sidebarRow(section)
+                        }
+                    }
+                    Section("更多") {
+                        ForEach(SidebarSection.secondarySections) { section in
+                            sidebarRow(section)
+                        }
+                    }
                 }
-                .tag(section)
+                .listStyle(.sidebar)
+
+                Divider()
+
+                // Sleek bottom sidebar footer
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(appState.oauthClientConfigured ? Color.green : Color.orange)
+                        .frame(width: 7, height: 7)
+                    Text(appState.oauthClientConfigured ? "Keychain 已就绪" : "待配置 OAuth")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        appState.showingSettingsSheet = true
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .font(.subheadline)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("打开设置")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
             }
-            .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 185, ideal: 210, max: 250)
+            .navigationSplitViewColumnWidth(min: 175, ideal: 196, max: 230)
         } detail: {
             ZStack(alignment: .bottom) {
                 detailContent(for: appState.selectedSection)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                VStack(spacing: 8) {
+                VStack(spacing: 10) {
+                    OAuthFloatingPill()
+
                     if let error = appState.errorMessage {
                         HStack(spacing: 10) {
-                            Image(systemName: "exclamationmark.octagon.fill")
+                            Image(systemName: "exclamationmark.circle.fill")
                                 .foregroundStyle(.red)
                             Text(error)
                                 .font(.caption)
@@ -92,9 +124,11 @@ private struct MainRootView: View {
                             Button("关闭") { appState.errorMessage = nil }
                                 .controlSize(.small)
                         }
-                        .padding(12)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.red.opacity(0.4)))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.red.opacity(0.35)))
+                        .frame(maxWidth: 560)
                     }
 
                     if let toast = appState.toastMessage {
@@ -106,13 +140,46 @@ private struct MainRootView: View {
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .background(.regularMaterial, in: Capsule())
-                        .shadow(radius: 4, y: 2)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
+                        .shadow(color: .black.opacity(0.1), radius: 10, y: 4)
                     }
                 }
-                .padding(16)
+                .padding(18)
             }
         }
+        .inspector(isPresented: Binding(
+            get: { appState.isInspectorPresented && appState.selectedSection == .overview && appState.selectedRow != nil },
+            set: { appState.isInspectorPresented = $0 }
+        )) {
+            if let row = appState.selectedRow {
+                AccountInspectorView(row: row)
+                    .inspectorColumnWidth(min: 300, ideal: 330, max: 380)
+            }
+        }
+        .sheet(isPresented: $state.showingSettingsSheet) {
+            VStack(spacing: 0) {
+                SettingsView()
+                    .environment(appState)
+                Divider()
+                HStack {
+                    Spacer()
+                    Button("完成") { appState.showingSettingsSheet = false }
+                        .buttonStyle(.borderedProminent)
+                }
+                .padding(14)
+            }
+            .frame(width: 540, height: 430)
+        }
+    }
+
+    private func sidebarRow(_ section: SidebarSection) -> some View {
+        HStack {
+            Label(section.title, systemImage: section.systemImage)
+            Spacer()
+            badgeCount(for: section)
+        }
+        .tag(section)
     }
 
     @ViewBuilder
@@ -122,10 +189,10 @@ private struct MainRootView: View {
             OverviewView()
         case .accounts:
             AccountsView()
-        case .subscriptions:
-            SubscriptionsView()
         case .storage:
             StorageView()
+        case .subscriptions:
+            SubscriptionsView()
         case .cloud:
             CloudView()
         case .family:
@@ -134,8 +201,6 @@ private struct MainRootView: View {
             AIQuotaPlaceholderView()
         case .alerts:
             AlertsView()
-        case .settings:
-            SettingsView()
         }
     }
 
@@ -172,22 +237,22 @@ private struct MenuBarContentView: View {
         let s = appState.snapshot.summary
         Text("Google Account Hub")
             .font(.headline)
-        Text("账号：\(s.totalAccounts)（已授权 \(s.authorizedAccounts)） · 未读提醒：\(s.unacknowledgedAlertCount)")
+        Text("账号 \(s.totalAccounts) · 未读提醒 \(s.unacknowledgedAlertCount)")
         if s.deduplicatedCapacityBytes > 0 {
-            Text("存储：\(ByteFormatter.formatGoogleOne(s.deduplicatedUsedBytes)) / \(ByteFormatter.formatGoogleOne(s.deduplicatedCapacityBytes))")
+            Text("存储 \(ByteFormatter.formatGoogleOne(s.deduplicatedUsedBytes)) / \(ByteFormatter.formatGoogleOne(s.deduplicatedCapacityBytes))")
         }
         Divider()
-        Button("打开主窗口") {
+        Button("打开主窗口") { openMainWindow() }
+        Button("浏览器登录添加账号") {
             openMainWindow()
+            appState.authorizeAccount()
         }
-        Button(appState.isSyncingAll ? "正在刷新…" : "立即刷新全部 Drive") {
+        Button(appState.isSyncingAll ? "正在刷新…" : "立即刷新全部") {
             Task { await appState.syncAll() }
         }
         .disabled(appState.isSyncingAll)
         Divider()
-        Button("退出 Google Account Hub") {
-            NSApplication.shared.terminate(nil)
-        }
-        .keyboardShortcut("q")
+        Button("退出") { NSApplication.shared.terminate(nil) }
+            .keyboardShortcut("q")
     }
 }

@@ -14,27 +14,53 @@ struct SubscriptionsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                currencySummaryRow
+                if !appState.snapshot.summary.currencyMonthlyTotals.isEmpty {
+                    HStack(spacing: 12) {
+                        ForEach(appState.snapshot.summary.currencyMonthlyTotals) { item in
+                            MetricTile(
+                                title: "月度支出（\(item.currency)）",
+                                value: item.formattedMonthly,
+                                subtitle: "\(item.activeSubscriptionCount) 项生效中 · 原币种统计",
+                                icon: "creditcard.fill",
+                                tint: .indigo
+                            )
+                            .frame(maxWidth: 260)
+                        }
+                        Spacer()
+                    }
+                }
 
                 if appState.snapshot.subscriptions.isEmpty {
-                    ContentUnavailableView(
-                        "尚未录入订阅记录",
-                        systemImage: "creditcard",
-                        description: Text("消费级 Google 订阅暂无统一公开 API，支持按原币种手工录入套餐、优惠结束日与下次续费提醒。")
-                    )
-                    .frame(maxWidth: .infinity)
-                    .padding(40)
+                    ContentUnavailableView {
+                        Label("暂无订阅记录", systemImage: "creditcard")
+                    } description: {
+                        Text("按原币种记录套餐、优惠到期日与下次续费日期。")
+                    } actions: {
+                        Button("新增订阅") {
+                            editingSubscription = nil
+                            showingEditor = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(appState.snapshot.accountRows.isEmpty)
+                    }
+                    .padding(.vertical, 60)
                 } else {
-                    VStack(spacing: 10) {
-                        ForEach(appState.snapshot.subscriptions) { sub in
-                            subscriptionCard(sub)
+                    HubCard(padding: 6) {
+                        VStack(spacing: 2) {
+                            ForEach(Array(appState.snapshot.subscriptions.enumerated()), id: \.element.id) { idx, sub in
+                                subscriptionRow(sub)
+                                if idx < appState.snapshot.subscriptions.count - 1 {
+                                    Divider().padding(.leading, 56)
+                                }
+                            }
                         }
                     }
                 }
             }
-            .padding(20)
+            .padding(24)
         }
-        .navigationTitle("订阅与付款")
+        .background(Color(nsColor: .windowBackgroundColor))
+        .navigationTitle("订阅")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -43,6 +69,7 @@ struct SubscriptionsView: View {
                 } label: {
                     Label("新增订阅", systemImage: "plus")
                 }
+                .buttonStyle(.borderedProminent)
                 .disabled(appState.snapshot.accountRows.isEmpty)
             }
         }
@@ -54,70 +81,48 @@ struct SubscriptionsView: View {
         }
     }
 
-    private var currencySummaryRow: some View {
-        HStack(spacing: 12) {
-            KPICard(title: "按原币种汇总固定月度折算（不做汇率合并）", systemImage: "banknote", accent: .indigo) {
-                if appState.snapshot.summary.currencyMonthlyTotals.isEmpty {
-                    Text("暂无活跃订阅")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                } else {
-                    HStack(spacing: 20) {
-                        ForEach(appState.snapshot.summary.currencyMonthlyTotals) { item in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("\(item.formattedMonthly) / 月")
-                                    .font(.title3.weight(.bold).monospacedDigit())
-                                Text("\(item.activeSubscriptionCount) 项活跃（原币种 \(item.currency)）")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func subscriptionCard(_ sub: SubscriptionRecord) -> some View {
+    private func subscriptionRow(_ sub: SubscriptionRecord) -> some View {
         let payer = accountLookup[sub.payerAccountID]
         let hasActivePromo = sub.promoAmountMinor != nil && (sub.promoEndsAt.map { $0 > Date() } ?? false)
 
-        return HStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
+        return HStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.indigo.opacity(0.14))
+                    .frame(width: 36, height: 36)
+                Image(systemName: "creditcard.fill")
+                    .foregroundStyle(.indigo)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
                     Text(sub.product)
-                        .font(.headline)
+                        .font(.subheadline.weight(.semibold))
                     if !sub.planName.isEmpty {
                         Text(sub.planName)
-                            .font(.subheadline)
+                            .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     Text(sub.channel)
-                        .font(.caption2)
+                        .font(.caption2.weight(.medium))
                         .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.secondary.opacity(0.15), in: Capsule())
+                        .padding(.vertical, 1.5)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
                 }
-
-                HStack(spacing: 12) {
-                    Label("付款人：\(payer?.displayName ?? "未知账号")", systemImage: "person.fill")
+                HStack(spacing: 10) {
+                    Text(payer?.displayName ?? "未知账号")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if let renewal = sub.renewalAt {
-                        Label("下次续费：\(DateDisplay.shortDate(renewal))（\(DateDisplay.daysUntil(renewal) ?? "")）", systemImage: "calendar")
+                        Text("续费 \(DateDisplay.shortDate(renewal))（\(DateDisplay.daysUntil(renewal) ?? "")）")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     if hasActivePromo, let promoEnd = sub.promoEndsAt {
-                        Label("优惠截止：\(DateDisplay.shortDate(promoEnd))", systemImage: "tag.fill")
-                            .font(.caption)
+                        Text("优惠至 \(DateDisplay.shortDate(promoEnd))")
+                            .font(.caption.weight(.medium))
                             .foregroundStyle(.orange)
                     }
-                }
-                if !sub.notes.isEmpty {
-                    Text(sub.notes)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
             }
 
@@ -125,17 +130,12 @@ struct SubscriptionsView: View {
 
             VStack(alignment: .trailing, spacing: 2) {
                 Text("\(CurrencyFormatter.format(minorAmount: sub.effectiveAmountMinor(), currency: sub.currency)) / \(sub.billingCycle.displayTitle)")
-                    .font(.headline.monospacedDigit())
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
                 if hasActivePromo {
-                    Text("原价 \(CurrencyFormatter.format(minorAmount: sub.regularAmountMinor, currency: sub.currency))")
-                        .font(.caption.monospacedDigit())
-                        .strikethrough()
-                        .foregroundStyle(.secondary)
-                }
-                if sub.billingCycle == .yearly, let monthly = sub.monthlyEquivalentMinor() {
-                    Text("月均折算 \(CurrencyFormatter.format(minorAmount: monthly, currency: sub.currency))")
+                    Text(CurrencyFormatter.format(minorAmount: sub.regularAmountMinor, currency: sub.currency))
                         .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .strikethrough()
+                        .foregroundStyle(.tertiary)
                 }
             }
 
@@ -147,7 +147,7 @@ struct SubscriptionsView: View {
                         Image(systemName: "arrow.up.right.square")
                     }
                     .buttonStyle(.borderless)
-                    .help("用该付款账号打开 Google Payments 核对")
+                    .help("打开 Payments 核对")
                 }
                 Button {
                     editingSubscription = sub
@@ -164,8 +164,8 @@ struct SubscriptionsView: View {
                 .buttonStyle(.borderless)
             }
         }
-        .padding(14)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
     }
 }
 
@@ -195,19 +195,18 @@ private struct SubscriptionEditorSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(existing == nil ? "新增订阅记录" : "编辑订阅记录")
+            Text(existing == nil ? "新增订阅" : "编辑订阅")
                 .font(.title3.weight(.semibold))
-
             Form {
                 Picker("付款账号", selection: $payerAccountID) {
                     ForEach(accounts) { acc in
                         Text("\(acc.displayName) (\(acc.email))").tag(acc.id)
                     }
                 }
-                TextField("产品名称（如 Google AI Pro / Ultra / YouTube Premium）", text: $product)
-                TextField("套餐规格（如 2 TB / 20 TB / 家庭版）", text: $planName)
-                TextField("扣款渠道（Google / Apple / 运营商）", text: $channel)
-                Picker("付费周期", selection: $billingCycle) {
+                TextField("产品", text: $product)
+                TextField("套餐", text: $planName)
+                TextField("渠道", text: $channel)
+                Picker("周期", selection: $billingCycle) {
                     ForEach(BillingCycle.allCases, id: \.self) { cycle in
                         Text(cycle.displayTitle).tag(cycle)
                     }
@@ -218,24 +217,16 @@ private struct SubscriptionEditorSheet: View {
                             Text(code).tag(code)
                         }
                     }
-                    TextField("常规价（原币种）", text: $regularPriceText)
+                    TextField("常规价", text: $regularPriceText)
                 }
-
-                Toggle("包含优惠期价格", isOn: $hasPromo)
+                Toggle("优惠期价格", isOn: $hasPromo)
                 if hasPromo {
-                    TextField("优惠价（原币种）", text: $promoPriceText)
+                    TextField("优惠价", text: $promoPriceText)
                     DatePicker("优惠结束日", selection: $promoEndsAt, displayedComponents: .date)
                 }
-
-                Toggle("设置下次续费日期（自动触发提前 7 天 / 1 天提醒）", isOn: $hasRenewalDate)
+                Toggle("下次续费日提醒", isOn: $hasRenewalDate)
                 if hasRenewalDate {
                     DatePicker("下次续费日", selection: $renewalAt, displayedComponents: .date)
-                }
-
-                Picker("状态", selection: $status) {
-                    Text("生效中").tag("active")
-                    Text("已取消").tag("cancelled")
-                    Text("已暂停").tag("paused")
                 }
                 TextField("备注", text: $notes)
             }
@@ -247,7 +238,7 @@ private struct SubscriptionEditorSheet: View {
                 Button("保存") {
                     guard let regularMinor = CurrencyFormatter.parseMinorAmount(majorString: regularPriceText, currency: currency) else { return }
                     let promoMinor = hasPromo ? CurrencyFormatter.parseMinorAmount(majorString: promoPriceText, currency: currency) : nil
-                    let record = SubscriptionRecord(
+                    appState.saveSubscription(SubscriptionRecord(
                         id: existing?.id ?? UUID().uuidString,
                         payerAccountID: payerAccountID,
                         product: product.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -262,8 +253,7 @@ private struct SubscriptionEditorSheet: View {
                         status: status,
                         source: "manual",
                         notes: notes
-                    )
-                    appState.saveSubscription(record)
+                    ))
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
@@ -275,7 +265,7 @@ private struct SubscriptionEditorSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 520)
+        .frame(width: 480)
         .onAppear {
             if let existing {
                 payerAccountID = existing.payerAccountID

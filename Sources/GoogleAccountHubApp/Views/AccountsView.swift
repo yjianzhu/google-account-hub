@@ -13,39 +13,46 @@ struct AccountsView: View {
 
     var body: some View {
         HSplitView {
-            leftAccountList
-                .frame(minWidth: 260, idealWidth: 300, maxWidth: 360)
+            accountSidebarList
+                .frame(minWidth: 250, idealWidth: 280, maxWidth: 330)
 
             Group {
                 if let row = selectedRow {
-                    AccountDetailPane(
+                    AccountDetailWorkspace(
                         row: row,
                         onOpenManualStorage: { showingManualStorageSheet = true }
                     )
                 } else {
-                    ContentUnavailableView(
-                        "选择一个 Google 账号",
-                        systemImage: "person.crop.circle",
-                        description: Text("从左侧列表选择账号查看详情、管理地区与标签，或通过 OAuth 添加新账号。")
-                    )
+                    ContentUnavailableView {
+                        Label("暂无选中账号", systemImage: "person.crop.circle")
+                    } description: {
+                        Text("点击右上角使用浏览器登录添加 Google 账号。")
+                    } actions: {
+                        Button("浏览器登录添加账号") {
+                            appState.authorizeAccount()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(nsColor: .windowBackgroundColor))
         }
-        .navigationTitle("账号中心")
+        .navigationTitle("账号")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
                     appState.authorizeAccount()
                 } label: {
-                    Label("OAuth 授权添加", systemImage: "person.badge.plus")
+                    Label("浏览器登录添加", systemImage: "plus")
                 }
-                .disabled(!appState.oauthClientConfigured || appState.isAuthorizing)
+                .buttonStyle(.borderedProminent)
+                .disabled(appState.isAuthorizing)
 
                 Button {
                     showingNewManualSheet = true
                 } label: {
-                    Label("手工建档", systemImage: "plus")
+                    Label("手工建档", systemImage: "square.and.pencil")
                 }
                 .keyboardShortcut("n", modifiers: .command)
             }
@@ -60,29 +67,30 @@ struct AccountsView: View {
         }
     }
 
-    private var leftAccountList: some View {
+    private var accountSidebarList: some View {
         @Bindable var state = appState
         return List(selection: $state.selectedAccountID) {
             ForEach(appState.snapshot.accountRows) { row in
                 HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(row.account.displayName)
-                                .font(.subheadline.weight(.semibold))
-                            if row.account.isVerified {
-                                Image(systemName: "checkmark.seal.fill")
-                                    .font(.caption2)
-                                    .foregroundStyle(.blue)
-                                    .help("已通过 Google OAuth sub 身份核验")
-                            }
-                        }
-                        Text(row.account.email.isEmpty ? "未填写邮箱" : row.account.email)
+                    AccountAvatar(
+                        name: row.account.displayName,
+                        seed: row.account.email.isEmpty ? row.id : row.account.email,
+                        verified: row.account.isVerified,
+                        size: 30
+                    )
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.account.displayName)
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                        Text(row.account.email.isEmpty ? "未绑定邮箱" : row.account.email)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                     Spacer()
-                    StatusBadge(status: row.overallStatus)
+                    Circle()
+                        .fill(row.overallStatus == .ok ? Color.green : (row.overallStatus == .authRequired ? Color.red : Color.orange))
+                        .frame(width: 7, height: 7)
                 }
                 .padding(.vertical, 4)
                 .tag(row.id)
@@ -94,11 +102,18 @@ struct AccountsView: View {
     }
 }
 
-private struct AccountDetailPane: View {
+private struct AccountDetailWorkspace: View {
     @Environment(AppState.self) private var appState
     let row: AccountDashboardRow
     let onOpenManualStorage: () -> Void
 
+    enum DetailTab: String, CaseIterable, Identifiable {
+        case overview = "概览与快捷入口"
+        case profile = "档案编辑"
+        var id: String { rawValue }
+    }
+
+    @State private var activeTab: DetailTab = .overview
     @State private var alias: String = ""
     @State private var email: String = ""
     @State private var paymentsCountry: String = ""
@@ -110,29 +125,39 @@ private struct AccountDetailPane: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                OAuthInProgressBanner()
+                headerBanner
 
-                headerCard
-                officialPortalsCard
-                connectionCard
-                storageCard
-                profileEditorCard
+                Picker("", selection: $activeTab) {
+                    ForEach(DetailTab.allCases) { tab in
+                        Text(tab.rawValue).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 260)
+
+                switch activeTab {
+                case .overview:
+                    overviewTabContent
+                case .profile:
+                    profileTabContent
+                }
             }
-            .padding(20)
+            .padding(24)
         }
-        .onAppear { syncFormFields() }
-        .onChange(of: row.id) { _, _ in syncFormFields() }
-        .confirmationDialog("确定删除账号「\(row.account.displayName)」？", isPresented: $confirmDelete) {
-            Button("删除账号与本地凭证", role: .destructive) {
+        .onAppear { syncFields() }
+        .onChange(of: row.id) { _, _ in syncFields() }
+        .confirmationDialog("删除账号「\(row.account.displayName)」？", isPresented: $confirmDelete) {
+            Button("删除本地档案与凭证", role: .destructive) {
                 appState.deleteAccount(row.id)
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("该操作将删除本地档案、关联加密 Token 与历史快照，不会修改任何 Google 远端设置。")
+            Text("仅删除本机档案与加密 Token，不改动任何 Google 账号远端数据。")
         }
     }
 
-    private func syncFormFields() {
+    private func syncFields() {
         alias = row.account.alias
         email = row.account.email
         paymentsCountry = row.account.paymentsCountry
@@ -141,246 +166,217 @@ private struct AccountDetailPane: View {
         notes = row.account.notes
     }
 
-    private var headerCard: some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    Text(row.account.displayName)
-                        .font(.title2.weight(.bold))
-                    StatusBadge(status: row.overallStatus)
-                    if row.account.isDemo {
-                        Text("虚构演示账号")
+    private var headerBanner: some View {
+        HubCard(padding: 18) {
+            HStack(spacing: 16) {
+                AccountAvatar(
+                    name: row.account.displayName,
+                    seed: row.account.email.isEmpty ? row.id : row.account.email,
+                    verified: row.account.isVerified,
+                    size: 54
+                )
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(row.account.displayName)
+                            .font(.title2.weight(.bold))
+                        StatusBadge(status: row.overallStatus)
+                        if !row.account.paymentsCountry.isEmpty {
+                            CountryPill(country: row.account.paymentsCountry)
+                        }
+                    }
+                    Text(row.account.email.isEmpty ? "尚未关联邮箱" : row.account.email)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                    if let sub = row.account.googleSub {
+                        Text("身份指纹 \(Redaction.maskSub(sub)) · 更新于 \(DateDisplay.relative(row.driveLastOkAt))")
                             .font(.caption)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.secondary.opacity(0.16), in: Capsule())
+                            .foregroundStyle(.tertiary)
                     }
                 }
-                Text(row.account.email.isEmpty ? "尚未关联邮箱" : row.account.email)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
 
-                if let sub = row.account.googleSub {
-                    Text("Google sub（脱敏）：\(Redaction.maskSub(sub))  ·  指纹 sha256:\(Redaction.subFingerprint(sub))")
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("手工未验证档案（尚未绑定 OAuth sub）")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                }
-            }
-            Spacer()
-            Button(role: .destructive) {
-                confirmDelete = true
-            } label: {
-                Label("删除档案", systemImage: "trash")
-            }
-            .buttonStyle(.bordered)
-        }
-    }
-
-    private var officialPortalsCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label("官方页面一键跳转（自动附带 ?authuser= 精准切号）", systemImage: "safari")
-                    .font(.headline)
                 Spacer()
-            }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 10)], spacing: 10) {
-                ForEach(GooglePortal.allCases, id: \.self) { portal in
+
+                HStack(spacing: 8) {
                     Button {
-                        appState.openOfficialPortal(portal, email: row.account.email.isEmpty ? nil : row.account.email)
+                        Task { await appState.syncAccount(row.id) }
                     } label: {
-                        HStack {
-                            Text(portal.displayName)
-                                .lineLimit(1)
-                            Spacer()
-                            Image(systemName: "arrow.up.right")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
+                        Label("同步", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(row.account.isDemo || !row.account.isVerified || appState.syncingAccountIDs.contains(row.id))
+
+                    Button {
+                        appState.authorizeAccount(targetAccountID: row.id)
+                    } label: {
+                        Label(row.account.isVerified ? "重授权" : "浏览器登录绑定", systemImage: "key")
                     }
                     .buttonStyle(.bordered)
-                }
-            }
-        }
-        .padding(14)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
-    }
+                    .disabled(row.account.isDemo || appState.isAuthorizing)
 
-    private var connectionCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label("OAuth 授权与同步连接", systemImage: "key.fill")
-                    .font(.headline)
-                Spacer()
-                if let conn = row.baseConnection {
-                    StatusBadge(status: conn.status)
-                } else {
-                    StatusBadge(status: .notConfigured)
-                }
-            }
-
-            if let conn = row.baseConnection {
-                Text("已授 Scope：\(conn.grantedScopes.joined(separator: ", "))")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                if let okAt = conn.lastOkAt {
-                    Text("最近成功同步：\(DateDisplay.relative(okAt))（\(okAt.formatted(date: .abbreviated, time: .shortened))）")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                if let err = conn.lastErrorCode {
-                    Text("最近错误码：\(err)")
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.red)
-                }
-            } else {
-                Text("尚未绑定 Google OAuth 连接。授权后将自动使用已验证的 drive.file（Non-Sensitive）只读拉取容量。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack(spacing: 10) {
-                Button {
-                    appState.authorizeAccount(targetAccountID: row.id)
-                } label: {
-                    Label(row.account.isVerified ? "重新授权" : "OAuth 绑定此账号", systemImage: "person.badge.key")
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!appState.oauthClientConfigured || appState.isAuthorizing || row.account.isDemo)
-
-                Button {
-                    Task { await appState.syncAccount(row.id) }
-                } label: {
-                    Label("立即同步 Drive", systemImage: "arrow.clockwise")
-                }
-                .buttonStyle(.bordered)
-                .disabled(!row.account.isVerified || row.account.isDemo || appState.syncingAccountIDs.contains(row.id))
-
-                if row.baseConnection != nil && !row.account.isDemo {
-                    Menu("断开连接") {
-                        Button("仅清除本地加密凭证") {
-                            appState.disconnectAccount(row.id, revokeRemote: false)
+                    Menu {
+                        if row.baseConnection != nil && !row.account.isDemo {
+                            Button("仅断开本地连接") {
+                                appState.disconnectAccount(row.id, revokeRemote: false)
+                            }
+                            Button("断开并撤销 Google 授权", role: .destructive) {
+                                appState.disconnectAccount(row.id, revokeRemote: true)
+                            }
+                            Divider()
                         }
-                        Button("清除本地凭证并撤销 Google 远端授权", role: .destructive) {
-                            appState.disconnectAccount(row.id, revokeRemote: true)
+                        Button("手工录入存储容量") {
+                            onOpenManualStorage()
                         }
+                        Divider()
+                        Button("删除此账号档案", role: .destructive) {
+                            confirmDelete = true
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.title3)
                     }
-                    .menuStyle(.borderedButton)
+                    .menuStyle(.borderlessButton)
                     .fixedSize()
                 }
             }
         }
-        .padding(14)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
     }
 
-    private var storageCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label("存储容量详情", systemImage: "externaldrive.fill")
-                    .font(.headline)
-                Spacer()
-                if let source = row.driveSource {
-                    Text("来源：\(source)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+    private var overviewTabContent: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            // Storage + Portals side-by-side
+            HStack(alignment: .top, spacing: 16) {
+                HubCard {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack {
+                            Text("Google One / Drive 存储")
+                                .font(.headline)
+                            Spacer()
+                            if let src = row.driveSource {
+                                Text(src == "drive_api" ? "官方 API" : "手工")
+                                    .font(.caption2.weight(.medium))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.blue.opacity(0.12), in: Capsule())
+                                    .foregroundStyle(.blue)
+                            }
+                        }
+
+                        if let quota = row.driveQuota {
+                            HStack(spacing: 20) {
+                                StorageDonutView(quota: quota, diameter: 126)
+                                VStack(alignment: .leading, spacing: 10) {
+                                    storageMetricRow(dot: .blue, title: "Google Drive", value: quota.usageInDriveBytes.map(ByteFormatter.formatGoogleOne) ?? "—")
+                                    storageMetricRow(dot: .indigo, title: "Gmail / 相册等", value: quota.otherServicesBytes.map(ByteFormatter.formatGoogleOne) ?? "—")
+                                    storageMetricRow(dot: .orange, title: "回收站", value: quota.usageInDriveTrashBytes.map(ByteFormatter.formatGoogleOne) ?? "—")
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                        } else {
+                            Text("尚未获取容量，点击右上角「同步」立即拉取。")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .padding(.vertical, 24)
+                        }
+                    }
                 }
-                Button("手工录入容量") {
-                    onOpenManualStorage()
+                .frame(maxWidth: .infinity)
+
+                HubCard {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("官方页面直达")
+                            .font(.headline)
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                            ForEach(GooglePortal.allCases, id: \.self) { portal in
+                                Button {
+                                    appState.openOfficialPortal(portal, email: row.account.email.isEmpty ? nil : row.account.email)
+                                } label: {
+                                    HStack {
+                                        Text(portal.displayName.replacingOccurrences(of: "Google ", with: ""))
+                                            .font(.subheadline)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Image(systemName: "arrow.up.right")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 8)
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                    }
                 }
-                .controlSize(.small)
+                .frame(width: 310)
             }
 
-            if let quota = row.driveQuota {
-                StorageProgressBar(quota: quota)
-                HStack(spacing: 18) {
-                    if let d = quota.usageInDriveBytes {
-                        Label("Drive：\(ByteFormatter.formatGoogleOne(d))", systemImage: "doc.fill")
-                            .font(.caption)
-                            .foregroundStyle(.blue)
-                    }
-                    if let other = quota.otherServicesBytes {
-                        Label("Gmail / 相册等（推算）：\(ByteFormatter.formatGoogleOne(other))", systemImage: "photo.fill")
-                            .font(.caption)
-                            .foregroundStyle(.purple)
-                    }
-                    if let trash = quota.usageInDriveTrashBytes {
-                        Label("回收站：\(ByteFormatter.formatGoogleOne(trash))", systemImage: "trash")
-                            .font(.caption)
+            // OAuth status compact footer card
+            if let conn = row.baseConnection {
+                HubCard(padding: 14) {
+                    HStack {
+                        Image(systemName: "checkmark.shield.fill")
+                            .foregroundStyle(conn.status == .ok ? .green : .orange)
+                        Text("已授权限：\(conn.grantedScopes.map { $0.components(separatedBy: "/").last ?? $0 }.joined(separator: ", "))")
+                            .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
+                        Spacer()
+                        if let err = conn.lastErrorCode {
+                            Text(err)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.red)
+                        }
                     }
                 }
-            } else {
-                Text("暂无存储数据。点击「立即同步 Drive」或使用「手工录入容量」。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
         }
-        .padding(14)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
     }
 
-    private var profileEditorCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("本地档案信息（不会修改 Google 账号设置）", systemImage: "square.and.pencil")
-                .font(.headline)
+    private func storageMetricRow(dot: Color, title: String, value: String) -> some View {
+        HStack {
+            Circle().fill(dot).frame(width: 8, height: 8)
+            Text(title).font(.subheadline).foregroundStyle(.secondary)
+            Spacer()
+            Text(value).font(.subheadline.weight(.semibold).monospacedDigit())
+        }
+    }
 
-            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 10) {
-                GridRow {
-                    Text("别名").foregroundStyle(.secondary)
-                    TextField("例如：主力美区 Ultra", text: $alias).textFieldStyle(.roundedBorder)
-                    Text("邮箱").foregroundStyle(.secondary)
-                    TextField("example@gmail.com", text: $email)
-                        .textFieldStyle(.roundedBorder)
+    private var profileTabContent: some View {
+        HubCard(padding: 18) {
+            VStack(alignment: .leading, spacing: 14) {
+                Form {
+                    TextField("显示别名", text: $alias)
+                    TextField("邮箱", text: $email)
                         .disabled(row.account.isVerified)
+                    TextField("付款资料地区（如 美国 / 日本）", text: $paymentsCountry)
+                    TextField("Google Play 地区", text: $playCountry)
+                    TextField("标签（逗号分隔）", text: $tagsText)
+                    TextField("备注", text: $notes)
                 }
-                GridRow {
-                    Text("付款资料地区").foregroundStyle(.secondary)
-                    TextField("例如：美国 / 日本", text: $paymentsCountry).textFieldStyle(.roundedBorder)
-                    Text("Play 商店地区").foregroundStyle(.secondary)
-                    TextField("可与付款地区不同", text: $playCountry).textFieldStyle(.roundedBorder)
-                }
-                GridRow {
-                    Text("标签").foregroundStyle(.secondary)
-                    TextField("逗号分隔，如：主力, 美区, AI", text: $tagsText)
-                        .textFieldStyle(.roundedBorder)
-                        .gridCellColumns(3)
-                }
-                GridRow {
-                    Text("备注").foregroundStyle(.secondary)
-                    TextField("用途、恢复方式备注等（切勿填密码）", text: $notes)
-                        .textFieldStyle(.roundedBorder)
-                        .gridCellColumns(3)
-                }
-            }
+                .formStyle(.grouped)
 
-            HStack {
-                Spacer()
-                Button("保存本地档案") {
-                    var updated = row.account
-                    updated.alias = alias.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !updated.isVerified {
-                        updated.email = email.trimmingCharacters(in: .whitespacesAndNewlines)
+                HStack {
+                    Spacer()
+                    Button("保存更改") {
+                        var updated = row.account
+                        updated.alias = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !updated.isVerified {
+                            updated.email = email.trimmingCharacters(in: .whitespacesAndNewlines)
+                        }
+                        updated.paymentsCountry = paymentsCountry.trimmingCharacters(in: .whitespacesAndNewlines)
+                        updated.playCountry = playCountry.trimmingCharacters(in: .whitespacesAndNewlines)
+                        updated.tags = tagsText
+                            .split(whereSeparator: { $0 == "," || $0 == "，" })
+                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                            .filter { !$0.isEmpty }
+                        updated.notes = notes
+                        appState.saveAccount(updated)
                     }
-                    updated.paymentsCountry = paymentsCountry.trimmingCharacters(in: .whitespacesAndNewlines)
-                    updated.playCountry = playCountry.trimmingCharacters(in: .whitespacesAndNewlines)
-                    updated.tags = tagsText
-                        .split(whereSeparator: { $0 == "," || $0 == "，" })
-                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                        .filter { !$0.isEmpty }
-                    updated.notes = notes
-                    appState.saveAccount(updated)
+                    .buttonStyle(.borderedProminent)
                 }
-                .buttonStyle(.borderedProminent)
             }
         }
-        .padding(14)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -397,17 +393,13 @@ private struct ManualAccountSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("手工建立 Google 账号档案")
+            Text("手工建立账号档案")
                 .font(.title3.weight(.semibold))
-            Text("无需立即 OAuth 授权即可先建立本地档案并录入订阅、地区或存储记录，日后随时可绑定 OAuth。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
             Form {
-                TextField("别名（必填）", text: $alias)
+                TextField("别名", text: $alias)
                 TextField("邮箱", text: $email)
-                TextField("付款资料地区（如 美国 / 日本）", text: $paymentsCountry)
-                TextField("Google Play 地区（可留空）", text: $playCountry)
+                TextField("付款资料地区", text: $paymentsCountry)
+                TextField("Play 商店地区", text: $playCountry)
                 TextField("标签（逗号分隔）", text: $tagsText)
                 TextField("备注", text: $notes)
             }
@@ -416,7 +408,7 @@ private struct ManualAccountSheet: View {
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }
-                Button("创建档案") {
+                Button("创建") {
                     appState.createManualAccount(
                         alias: alias,
                         email: email,
@@ -432,7 +424,7 @@ private struct ManualAccountSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 460)
+        .frame(width: 440)
     }
 }
 
@@ -449,27 +441,26 @@ private struct ManualStorageSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("手工录入存储快照 — \(account.displayName)")
+            Text("手工录入存储 — \(account.displayName)")
                 .font(.title3.weight(.semibold))
-            Text("单位为 GB（1024 进制，如 2 TB 填 2048；总上限可留空表示无固定上限）。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
             Form {
-                TextField("总上限 (GB，可留空)", text: $limitGBText)
-                TextField("总已用 (GB，必填)", text: $usedGBText)
-                TextField("其中 Drive 已用 (GB，可选)", text: $driveGBText)
+                TextField("总上限 (GB，1024 进制，可留空)", text: $limitGBText)
+                TextField("总已用 (GB)", text: $usedGBText)
+                TextField("Drive 已用 (GB，可选)", text: $driveGBText)
             }
             .formStyle(.grouped)
 
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }
-                Button("保存快照") {
+                Button("保存") {
                     guard let used = Double(usedGBText) else { return }
-                    let limit = Double(limitGBText)
-                    let drive = Double(driveGBText)
-                    appState.recordManualStorage(accountID: account.id, limitGB: limit, usedGB: used, driveGB: drive)
+                    appState.recordManualStorage(
+                        accountID: account.id,
+                        limitGB: Double(limitGBText),
+                        usedGB: used,
+                        driveGB: Double(driveGBText)
+                    )
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
@@ -477,7 +468,7 @@ private struct ManualStorageSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 430)
+        .frame(width: 420)
         .onAppear {
             let gb: Double = 1_073_741_824
             if let l = currentQuota?.limitBytes { limitGBText = String(format: "%.2f", Double(l) / gb) }

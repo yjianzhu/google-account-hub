@@ -11,28 +11,38 @@ struct StorageView: View {
         appState.snapshot.resourcePools.filter { $0.resourceType == "storage" }
     }
 
+    private var selectedRow: AccountDashboardRow? {
+        appState.snapshot.accountRows.first(where: { $0.id == appState.selectedAccountID })
+            ?? appState.snapshot.accountRows.first
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                poolsOverviewSection
-                perAccountStorageSection
-                storageHistoryChartSection
+                poolsStrip
+                HStack(alignment: .top, spacing: 18) {
+                    accountStorageList
+                        .frame(maxWidth: .infinity)
+                    selectedAccountAnalytics
+                        .frame(width: 360)
+                }
             }
-            .padding(20)
+            .padding(24)
         }
-        .navigationTitle("存储空间")
+        .background(Color(nsColor: .windowBackgroundColor))
+        .navigationTitle("存储")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
                     showingNewPoolSheet = true
                 } label: {
-                    Label("新建共享存储池", systemImage: "plus.rectangle.on.folder")
+                    Label("新建共享池", systemImage: "plus.rectangle.on.folder")
                 }
 
                 Button {
                     Task { await appState.syncAll() }
                 } label: {
-                    Label("同步全部 Drive", systemImage: "arrow.clockwise")
+                    Label("刷新", systemImage: "arrow.clockwise")
                 }
                 .disabled(appState.isSyncingAll)
             }
@@ -42,192 +52,206 @@ struct StorageView: View {
         }
     }
 
-    private var poolsOverviewSection: some View {
+    private var poolsStrip: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("存储资源池去重总览")
-                    .font(.headline)
-                Spacer()
-                Text("同家庭成员绑定到同一共享池后，总容量仅统计一次")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            Text("存储池去重总览")
+                .font(.headline)
 
             if appState.snapshot.storagePools.isEmpty {
-                Text("暂无存储观测数据。请先完成账号 OAuth 授权并同步 Drive。")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
+                HubCard {
+                    Text("暂无存储数据，连接账号后自动拉取。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 12)], spacing: 12) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 14)], spacing: 14) {
                     ForEach(appState.snapshot.storagePools) { pool in
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Label(pool.label, systemImage: pool.isShared ? "person.3.fill" : "person.fill")
-                                    .font(.subheadline.weight(.semibold))
-                                Spacer()
-                                if pool.isShared {
-                                    Button(role: .destructive) {
-                                        appState.deleteResourcePool(pool.id)
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .font(.caption)
+                        HubCard(padding: 15) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack {
+                                    Image(systemName: pool.isShared ? "person.3.fill" : "externaldrive.fill")
+                                        .foregroundStyle(pool.isShared ? .indigo : .blue)
+                                    Text(pool.label)
+                                        .font(.subheadline.weight(.semibold))
+                                        .lineLimit(1)
+                                    Spacer()
+                                    if pool.isShared {
+                                        Button(role: .destructive) {
+                                            appState.deleteResourcePool(pool.id)
+                                        } label: {
+                                            Image(systemName: "trash").font(.caption)
+                                        }
+                                        .buttonStyle(.borderless)
                                     }
-                                    .buttonStyle(.borderless)
-                                    .help("删除该共享存储池定义")
                                 }
-                            }
-                            if let used = pool.usedBytes, let cap = pool.capacityBytes {
-                                Text("\(ByteFormatter.formatGoogleOne(used)) / \(ByteFormatter.formatGoogleOne(cap))")
-                                    .font(.headline.monospacedDigit())
-                                ProgressView(value: min(1.0, Double(used) / Double(max(1, cap))))
-                                    .tint((pool.usagePercent ?? 0) >= 80 ? .orange : .blue)
-                            } else if let cap = pool.capacityBytes {
-                                Text("总上限 \(ByteFormatter.formatGoogleOne(cap))（待成员同步用量）")
-                                    .font(.subheadline)
+
+                                if let used = pool.usedBytes, let cap = pool.capacityBytes {
+                                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                        Text(ByteFormatter.formatGoogleOne(used))
+                                            .font(.system(.title3, design: .rounded, weight: .bold))
+                                            .monospacedDigit()
+                                        Text("/ \(ByteFormatter.formatGoogleOne(cap))")
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    ProgressView(value: min(1.0, Double(used) / Double(max(1, cap))))
+                                        .tint((pool.usagePercent ?? 0) >= 80 ? .orange : .blue)
+                                } else {
+                                    Text("待成员同步容量")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+
+                                Text(pool.memberLabels.isEmpty ? "尚未归入账号" : pool.memberLabels.joined(separator: " · "))
+                                    .font(.caption)
                                     .foregroundStyle(.secondary)
-                            } else {
-                                Text("无固定容量上限或待同步")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
-                            Text("覆盖账号：\(pool.memberLabels.isEmpty ? "尚未绑定成员" : pool.memberLabels.joined(separator: "、"))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
                         }
-                        .padding(14)
-                        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
                     }
                 }
             }
         }
     }
 
-    private var perAccountStorageSection: some View {
+    private var accountStorageList: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("各账号存储明细与共享池归属")
+                Text("账号存储明细")
                     .font(.headline)
                 Spacer()
                 HStack(spacing: 12) {
                     Label("Drive", systemImage: "circle.fill").font(.caption).foregroundStyle(.blue)
-                    Label("Gmail / 相册等（推算）", systemImage: "circle.fill").font(.caption).foregroundStyle(.purple)
+                    Label("Gmail / 相册", systemImage: "circle.fill").font(.caption).foregroundStyle(.indigo)
                 }
             }
 
-            VStack(spacing: 10) {
-                ForEach(appState.snapshot.accountRows) { row in
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(row.account.displayName)
-                                    .font(.subheadline.weight(.semibold))
-                                Text(row.account.email)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-
-                            Picker("存储池", selection: Binding(
-                                get: { row.storagePoolID ?? "" },
-                                set: { newVal in
-                                    appState.assignAccount(row.id, toStoragePoolID: newVal.isEmpty ? nil : newVal)
+            HubCard(padding: 6) {
+                VStack(spacing: 2) {
+                    ForEach(Array(appState.snapshot.accountRows.enumerated()), id: \.element.id) { idx, row in
+                        let isSel = selectedRow?.id == row.id
+                        HStack(spacing: 12) {
+                            AccountAvatar(
+                                name: row.account.displayName,
+                                seed: row.account.email.isEmpty ? row.id : row.account.email,
+                                verified: row.account.isVerified,
+                                size: 34
+                            )
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(row.account.displayName)
+                                        .font(.subheadline.weight(.semibold))
+                                    Spacer()
+                                    Picker("", selection: Binding(
+                                        get: { row.storagePoolID ?? "" },
+                                        set: { newVal in
+                                            appState.assignAccount(row.id, toStoragePoolID: newVal.isEmpty ? nil : newVal)
+                                        }
+                                    )) {
+                                        Text("独立存储").tag("")
+                                        ForEach(storagePoolsList) { pool in
+                                            Text(pool.label).tag(pool.id)
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .controlSize(.small)
+                                    .frame(width: 155)
                                 }
-                            )) {
-                                Text("独立存储").tag("")
-                                ForEach(storagePoolsList) { pool in
-                                    Text(pool.label).tag(pool.id)
+                                if let quota = row.driveQuota {
+                                    CompactStorageBar(quota: quota)
+                                } else {
+                                    Text("未同步")
+                                        .font(.caption)
+                                        .foregroundStyle(.tertiary)
                                 }
                             }
-                            .frame(width: 220)
-
-                            Button("查看趋势") {
-                                appState.selectedAccountID = row.id
-                                appState.loadStorageHistoryForSelected()
-                            }
-                            .controlSize(.small)
                         }
-
-                        if let quota = row.driveQuota {
-                            StorageProgressBar(quota: quota)
-                            HStack(spacing: 16) {
-                                if let d = quota.usageInDriveBytes {
-                                    Text("Drive：\(ByteFormatter.formatGoogleOne(d))")
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.blue)
-                                }
-                                if let o = quota.otherServicesBytes {
-                                    Text("Gmail / 相册等：\(ByteFormatter.formatGoogleOne(o))")
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.purple)
-                                }
-                                if let t = quota.usageInDriveTrashBytes {
-                                    Text("回收站：\(ByteFormatter.formatGoogleOne(t))")
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                StatusBadge(status: row.driveSyncStatus)
-                            }
-                        } else {
-                            Text("尚未获取容量数据。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                        .padding(10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(isSel ? Color.accentColor.opacity(0.10) : .clear)
+                        )
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            appState.selectedAccountID = row.id
+                            appState.loadStorageHistoryForSelected()
+                        }
+                        if idx < appState.snapshot.accountRows.count - 1 {
+                            Divider().padding(.leading, 56)
                         }
                     }
-                    .padding(14)
-                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
                 }
             }
         }
     }
 
-    private var storageHistoryChartSection: some View {
-        let selectedAccount = appState.snapshot.accountRows.first(where: { $0.id == appState.selectedAccountID })?.account
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("存储用量历史趋势" + (selectedAccount.map { " — \($0.displayName)" } ?? ""))
-                    .font(.headline)
-                Spacer()
-                Text("共 \(appState.storageHistory.count) 条历史快照")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+    private var selectedAccountAnalytics: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let row = selectedRow, let quota = row.driveQuota {
+                HubCard {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("\(row.account.displayName) · 占比分析")
+                            .font(.headline)
+                        HStack {
+                            Spacer()
+                            StorageDonutView(quota: quota, diameter: 150)
+                            Spacer()
+                        }
+                        VStack(spacing: 8) {
+                            breakdownRow(color: .blue, label: "Google Drive", bytes: quota.usageInDriveBytes)
+                            breakdownRow(color: .indigo, label: "Gmail / 相册（推算）", bytes: quota.otherServicesBytes)
+                            breakdownRow(color: .orange, label: "回收站", bytes: quota.usageInDriveTrashBytes)
+                        }
+                    }
+                }
             }
 
-            if appState.storageHistory.isEmpty {
-                Text("多次同步后将自动绘制存储增长曲线。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(24)
-                    .frame(maxWidth: .infinity)
-                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
-            } else {
-                let gb: Double = 1_073_741_824
-                Chart(appState.storageHistory) { point in
-                    let usedGB = Double(point.usageBytes) / gb
-                    AreaMark(
-                        x: .value("时间", point.observedAt),
-                        y: .value("已用 (GB)", usedGB)
-                    )
-                    .foregroundStyle(Color.blue.opacity(0.18))
-                    LineMark(
-                        x: .value("时间", point.observedAt),
-                        y: .value("已用 (GB)", usedGB)
-                    )
-                    .foregroundStyle(Color.blue)
-                    PointMark(
-                        x: .value("时间", point.observedAt),
-                        y: .value("已用 (GB)", usedGB)
-                    )
-                    .foregroundStyle(Color.blue)
+            HubCard {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("用量趋势")
+                        .font(.headline)
+                    if appState.storageHistory.count < 2 {
+                        Text("累计 2 次以上同步后自动绘制增长曲线。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 140)
+                    } else {
+                        let gb: Double = 1_073_741_824
+                        Chart(appState.storageHistory) { point in
+                            let usedGB = Double(point.usageBytes) / gb
+                            AreaMark(
+                                x: .value("时间", point.observedAt),
+                                y: .value("GB", usedGB)
+                            )
+                            .foregroundStyle(
+                                LinearGradient(
+                                    colors: [Color.blue.opacity(0.28), Color.blue.opacity(0.02)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                            LineMark(
+                                x: .value("时间", point.observedAt),
+                                y: .value("GB", usedGB)
+                            )
+                            .foregroundStyle(Color.blue)
+                            .interpolationMethod(.catmullRom)
+                        }
+                        .frame(height: 165)
+                    }
                 }
-                .chartYAxisLabel("GB (1024 进制)")
-                .frame(height: 220)
-                .padding(14)
-                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
             }
+        }
+    }
+
+    private func breakdownRow(color: Color, label: String, bytes: Int64?) -> some View {
+        HStack {
+            Circle().fill(color).frame(width: 8, height: 8)
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            Text(bytes.map(ByteFormatter.formatGoogleOne) ?? "—")
+                .font(.caption.weight(.semibold).monospacedDigit())
         }
     }
 }
@@ -239,39 +263,32 @@ private struct NewStoragePoolSheet: View {
     let accounts: [AccountRecord]
     @State private var label = "家庭组共享池"
     @State private var ownerID = ""
-    @State private var capacityTBText = "2"
+    @State private var capacityTBText = "20"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("新建共享存储资源池")
-                .font(.title3.weight(.semibold))
-            Text("创建后可在「各账号存储明细」中把同一家庭组的成员归入该池，避免重复累加总容量。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
+            Text("新建共享存储池").font(.title3.weight(.semibold))
             Form {
-                TextField("资源池名称", text: $label)
-                Picker("拥有者账号（可选）", selection: $ownerID) {
+                TextField("名称", text: $label)
+                Picker("拥有者账号", selection: $ownerID) {
                     Text("不指定").tag("")
                     ForEach(accounts) { acc in
                         Text(acc.displayName).tag(acc.id)
                     }
                 }
-                TextField("总容量 (TB，如 2 / 20 / 30，可留空自动取成员上报上限)", text: $capacityTBText)
+                TextField("总容量 (TB，如 2 / 20 / 30)", text: $capacityTBText)
             }
             .formStyle(.grouped)
-
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }
                 Button("创建") {
                     let tbBytes: Double = 1_099_511_627_776
-                    let capBytes = Double(capacityTBText).map { Int64($0 * tbBytes) }
                     let pool = ResourcePoolRecord(
                         ownerAccountID: ownerID.isEmpty ? nil : ownerID,
                         sharingScope: .sharedPool,
                         label: label.trimmingCharacters(in: .whitespacesAndNewlines),
-                        capacityBytes: capBytes
+                        capacityBytes: Double(capacityTBText).map { Int64($0 * tbBytes) }
                     )
                     appState.saveResourcePool(pool)
                     dismiss()
@@ -281,6 +298,6 @@ private struct NewStoragePoolSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 460)
+        .frame(width: 420)
     }
 }

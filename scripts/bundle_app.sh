@@ -30,6 +30,35 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "$BIN_PATH" "$MACOS_DIR/GoogleAccountHub"
 chmod +x "$MACOS_DIR/GoogleAccountHub"
 
+# Generate native macOS AppIcon.icns
+TMP_ICON_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_ICON_DIR"' EXIT
+ICON_1024="$TMP_ICON_DIR/icon_1024.png"
+ICONSET_DIR="$TMP_ICON_DIR/AppIcon.iconset"
+mkdir -p "$ICONSET_DIR"
+
+echo "==> Generating native macOS AppIcon.icns..."
+swift "$ROOT_DIR/scripts/generate_icon.swift" "$ICON_1024"
+for sz in 16 32 128 256 512; do
+  sips -z "$sz" "$sz" "$ICON_1024" --out "$ICONSET_DIR/icon_${sz}x${sz}.png" >/dev/null
+  sz2=$((sz * 2))
+  sips -z "$sz2" "$sz2" "$ICON_1024" --out "$ICONSET_DIR/icon_${sz}x${sz}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONSET_DIR" -o "$RESOURCES_DIR/AppIcon.icns"
+
+# Bundle local Desktop OAuth JSON (gitignored in both local/ and build/) for zero-friction 1-click browser login
+OAUTH_LOCAL_JSON=""
+for candidate in "$ROOT_DIR"/local/client_secret*.json; do
+  if [[ -f "$candidate" ]]; then
+    OAUTH_LOCAL_JSON="$candidate"
+    break
+  fi
+done
+if [[ -n "$OAUTH_LOCAL_JSON" ]]; then
+  echo "==> Bundling local OAuth Desktop config into local .app Resources (gitignored)..."
+  cp "$OAUTH_LOCAL_JSON" "$RESOURCES_DIR/oauth_client.json"
+fi
+
 cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -39,6 +68,8 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
     <string>zh_CN</string>
     <key>CFBundleExecutable</key>
     <string>GoogleAccountHub</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.local.GoogleAccountHub</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -50,9 +81,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>0.1.1</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
     <key>NSHighResolutionCapable</key>
