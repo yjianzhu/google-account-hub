@@ -108,6 +108,22 @@ public struct OAuthTokenResponse: Codable, Sendable, CustomDebugStringConvertibl
     public let tokenType: String
     public let idToken: String?
 
+    public init(
+        accessToken: String,
+        expiresIn: Int,
+        refreshToken: String?,
+        scope: String?,
+        tokenType: String,
+        idToken: String?
+    ) {
+        self.accessToken = accessToken
+        self.expiresIn = expiresIn
+        self.refreshToken = refreshToken
+        self.scope = scope
+        self.tokenType = tokenType
+        self.idToken = idToken
+    }
+
     enum CodingKeys: String, CodingKey {
         case accessToken = "access_token"
         case expiresIn = "expires_in"
@@ -188,6 +204,18 @@ public struct GoogleUserInfo: Codable, Sendable, Equatable {
     public let email: String?
     public let emailVerified: Bool?
     public let name: String?
+
+    public init(
+        sub: String,
+        email: String?,
+        emailVerified: Bool?,
+        name: String?
+    ) {
+        self.sub = sub
+        self.email = email
+        self.emailVerified = emailVerified
+        self.name = name
+    }
 
     enum CodingKeys: String, CodingKey {
         case sub
@@ -416,11 +444,12 @@ public final class GoogleOAuthClient: Sendable {
     private static func encodeFormURLEncoded(_ pairs: [(String, String)]) -> Data {
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-._~")
-        let encoded = pairs.map { key, value in
+        let parts: [String] = pairs.map { key, value in
             let k = key.addingPercentEncoding(withAllowedCharacters: allowed) ?? key
             let v = value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
             return "\(k)=\(v)"
-        }.joined(separator: "&")
+        }
+        let encoded: String = parts.joined(separator: "&")
         return Data(encoded.utf8)
     }
 }

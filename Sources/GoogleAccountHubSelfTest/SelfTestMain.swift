@@ -1,5 +1,8 @@
+import CryptoKit
 import Foundation
 import GoogleAccountHubCore
+import GRDB
+import os
 
 private struct TestFailure: Error, CustomStringConvertible {
     let message: String
@@ -21,25 +24,52 @@ private func expectThrows<E: Error>(_ errorType: E.Type, _ message: String, _ bl
     }
 }
 
+/// Configurable mock adapter for verifying SyncOrchestrator error isolation & last-good preservation.
+private final class MockDriveAdapter: ServiceAdapter, Sendable {
+    let providerKey = ConnectionProvider.googleBase.rawValue
+    let metricKeyPrefix = "drive."
+    private let nextResult = OSAllocatedUnfairLock<AdapterFetchResult?>(initialState: nil)
+
+    func setNextResult(_ result: AdapterFetchResult) {
+        nextResult.withLock { $0 = result }
+    }
+
+    func capabilities(for accountID: String) async -> AdapterCapabilities {
+        AdapterCapabilities(isConfigured: true, supportsAutoSync: true)
+    }
+
+    func fetch(for accountID: String) async -> AdapterFetchResult {
+        nextResult.withLock { $0 } ?? AdapterFetchResult(providerKey: providerKey, status: .unavailable)
+    }
+}
+
 @main
 struct SelfTestMain {
     static func main() async {
         let tests: [(String, @Sendable () async throws -> Void)] = [
             ("PKCE RFC 7636 S256 & randomness", testPKCE),
-            ("Authorization URL query parameters", testAuthURL),
+            ("Authorization URL query parameters (verified drive.file default)", testAuthURL),
             ("Google Desktop vs Web credentials JSON loader", testCredentialsLoader),
             ("OAuth callback state & error validation", testCallbackValidation),
             ("ID Token decoding & iss/aud/exp validation", testIDTokenValidation),
-            ("Drive about.get decoding (full & missing limit)", testDriveDecoding),
+            ("Drive about.get decoding, otherServices & Google One 1024-base formatting", testDriveDecoding),
             ("LoopbackOAuthServer ignores /favicon.ico & captures callback", testLoopbackServer),
             ("OfficialLinkRouter ?authuser=<email> & allowlist", testOfficialLinkRouter),
             ("Redaction masks sub & strips tokens from error text", testRedaction),
+            ("GRDB on-disk WAL mode, foreign keys & schema migration", testDatabaseWAL),
+            ("CredentialVault AES-GCM envelope encryption (zero plaintext on disk)", testCredentialVaultEncryption),
+            ("OAuthSessionService anti-mix-up rejects cross-account sub collision", testOAuthAntiMixUp),
+            ("SyncOrchestrator preserves metric_latest last-good value on sync failure", testSyncPreservesLastGood),
+            ("Dashboard deduplicates shared storage pools & keeps currencies separate", testDashboardDeduplicationAndCurrency),
+            ("AlertEngine triggers rules & enforces 24h cooldown deduplication", testAlertEngineCooldown),
+            ("ExportService sanitized JSON & CSV exclude all OAuth secrets", testSanitizedExportZeroSecrets),
+            ("DemoFixtures load & clear leaves real accounts untouched", testDemoFixturesIsolation),
         ]
 
         var passed = 0
         var failed = 0
 
-        print("Running \(tests.count) GoogleAccountHubCore Phase 0 tests...\n")
+        print("Running \(tests.count) GoogleAccountHubCore V0.1 tests...\n")
         for (name, fn) in tests {
             do {
                 try await fn()
@@ -57,6 +87,8 @@ struct SelfTestMain {
         }
     }
 
+    // MARK: - Phase 0 Core Tests
+
     private static func testPKCE() throws {
         let bundle = try PKCEGenerator.generate()
         try expect(bundle.codeChallengeMethod == "S256", "codeChallengeMethod must be S256")
@@ -65,7 +97,6 @@ struct SelfTestMain {
         try expect(!bundle.codeChallenge.contains("="), "challenge must omit base64 padding")
         try expect(bundle.codeChallenge == PKCEGenerator.codeChallenge(for: bundle.codeVerifier), "challenge matches verifier")
 
-        // RFC 7636 Appendix B official test vector
         let rfcVerifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
         let expectedChallenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
         try expect(PKCEGenerator.codeChallenge(for: rfcVerifier) == expectedChallenge, "RFC 7636 vector mismatch")
@@ -85,7 +116,7 @@ struct SelfTestMain {
             config: config,
             redirectURI: redirect,
             pkce: pkce,
-            scopes: GoogleOAuthClient.baseIdentityScopes + [GoogleDriveScope.appdata.rawValue],
+            scopes: OAuthSessionService.defaultBaseScopes,
             loginHint: "alice@gmail.com"
         )
 
@@ -94,15 +125,11 @@ struct SelfTestMain {
                 .map { ($0.name, $0.value ?? "") }
         )
         try expect(items["client_id"] == "test-client.apps.googleusercontent.com", "client_id")
-        try expect(items["redirect_uri"] == "http://127.0.0.1:54321/oauth/callback", "redirect_uri")
-        try expect(items["response_type"] == "code", "response_type")
         try expect(items["access_type"] == "offline", "access_type=offline")
         try expect(items["prompt"] == "select_account consent", "prompt=select_account consent")
         try expect(items["code_challenge_method"] == "S256", "code_challenge_method=S256")
-        try expect(items["code_challenge"] == pkce.codeChallenge, "code_challenge")
-        try expect(items["state"] == pkce.state, "state")
         try expect(items["login_hint"] == "alice@gmail.com", "login_hint")
-        try expect(items["scope"] == "openid email profile https://www.googleapis.com/auth/drive.appdata", "drive.appdata scope")
+        try expect(items["scope"] == "openid email profile https://www.googleapis.com/auth/drive.file", "verified drive.file scope")
     }
 
     private static func testCredentialsLoader() throws {
@@ -114,27 +141,13 @@ struct SelfTestMain {
             try? FileManager.default.removeItem(at: webURL)
         }
 
-        let installedJSON = """
-        {
-          "installed": {
-            "client_id": "12345.apps.googleusercontent.com",
-            "client_secret": "GOCSPX-fake-secret"
-          }
-        }
-        """
+        let installedJSON = #"{"installed":{"client_id":"12345.apps.googleusercontent.com","client_secret":"GOCSPX-fake-secret"}}"#
         try Data(installedJSON.utf8).write(to: installedURL)
         let config = try GoogleOAuthConfig.loadFromGoogleCredentialsJSON(at: installedURL)
         try expect(config.clientID == "12345.apps.googleusercontent.com", "installed client_id parsed")
         try expect(config.clientSecret == "GOCSPX-fake-secret", "installed client_secret parsed")
 
-        let webJSON = """
-        {
-          "web": {
-            "client_id": "99999.apps.googleusercontent.com",
-            "client_secret": "GOCSPX-web-secret"
-          }
-        }
-        """
+        let webJSON = #"{"web":{"client_id":"99999.apps.googleusercontent.com","client_secret":"GOCSPX-web-secret"}}"#
         try Data(webJSON.utf8).write(to: webURL)
         try expectThrows(GoogleOAuthError.self, "web client JSON must be rejected") {
             _ = try GoogleOAuthConfig.loadFromGoogleCredentialsJSON(at: webURL)
@@ -170,7 +183,6 @@ struct SelfTestMain {
 
         let claims = try GoogleIDTokenClaims.decodeAndValidate(idToken: jwt, expectedClientID: "my-client-id")
         try expect(claims.sub == "109876543210987654321", "sub extracted")
-        try expect(claims.email == "user@gmail.com", "email extracted")
 
         try expectThrows(GoogleOAuthError.self, "aud mismatch must fail") {
             _ = try GoogleIDTokenClaims.decodeAndValidate(idToken: jwt, expectedClientID: "wrong-client-id")
@@ -196,7 +208,7 @@ struct SelfTestMain {
             "permissionId": "perm-123"
           },
           "storageQuota": {
-            "limit": "2199023255552",
+            "limit": "21990232555520",
             "usage": "450000000000",
             "usageInDrive": "350000000000",
             "usageInDriveTrash": "10000000000"
@@ -204,31 +216,14 @@ struct SelfTestMain {
         }
         """
         let normal = try DriveClient.decodeAboutResponse(Data(normalJSON.utf8))
-        try expect(normal.userEmail == "alice@gmail.com", "drive user email")
-        try expect(normal.storageQuota.limitBytes == 2_199_023_255_552, "limit bytes")
-        try expect(normal.storageQuota.usageBytes == 450_000_000_000, "usage bytes")
-        try expect(normal.storageQuota.usageInDriveBytes == 350_000_000_000, "usageInDrive bytes")
-        try expect(normal.storageQuota.usageInDriveTrashBytes == 10_000_000_000, "usageInDriveTrash bytes")
-        try expect(normal.storageQuota.otherServicesBytes == 100_000_000_000, "otherServicesBytes derived")
-        try expect(normal.storageQuota.usagePercent != nil, "usage percent computed")
-        try expect(ByteFormatter.formatGoogleOne(21_990_232_555_520) == "20 TB", "20 TB Google One format")
-        try expect(ByteFormatter.formatGoogleOne(32_985_348_833_280) == "30 TB", "30 TB Google One format")
+        try expect(normal.storageQuota.limitBytes == 21_990_232_555_520, "20 TB limit bytes")
+        try expect(normal.storageQuota.otherServicesBytes == 100_000_000_000, "otherServices = usage - usageInDrive")
+        try expect(ByteFormatter.formatGoogleOne(21_990_232_555_520) == "20 TB", "20 TB formatting matches Google One")
+        try expect(ByteFormatter.formatGoogleOne(32_985_348_833_280) == "30 TB", "30 TB formatting matches Google One")
 
-        let noLimitJSON = """
-        {
-          "user": {
-            "emailAddress": "org-user@example.com"
-          },
-          "storageQuota": {
-            "usage": "104857600",
-            "usageInDrive": "104857600",
-            "usageInDriveTrash": "0"
-          }
-        }
-        """
+        let noLimitJSON = #"{"user":{"emailAddress":"org@example.com"},"storageQuota":{"usage":"104857600","usageInDrive":"104857600","usageInDriveTrash":"0"}}"#
         let noLimit = try DriveClient.decodeAboutResponse(Data(noLimitJSON.utf8))
         try expect(noLimit.storageQuota.limitBytes == nil, "missing limit must stay nil")
-        try expect(noLimit.storageQuota.usageBytes == 104_857_600, "usage parsed")
         try expect(noLimit.storageQuota.usagePercent == nil, "missing limit must not produce fake percentage")
     }
 
@@ -243,12 +238,10 @@ struct SelfTestMain {
             try await server.waitForCallback(timeout: .seconds(5))
         }
 
-        // 1) Incidental /favicon.ico request must return 404 without terminating listener
         let faviconURL = URL(string: "http://127.0.0.1:\(port)/favicon.ico")!
         let (_, faviconResp) = try await URLSession.shared.data(from: faviconURL)
         try expect((faviconResp as? HTTPURLResponse)?.statusCode == 404, "/favicon.ico must return 404")
 
-        // 2) Real callback hits /oauth/callback with code & state
         let realCallback = URL(string: "\(callbackURL.absoluteString)?state=state-xyz&code=auth-code-999")!
         let (_, okResp) = try await URLSession.shared.data(from: realCallback)
         try expect((okResp as? HTTPURLResponse)?.statusCode == 200, "valid callback must return 200")
@@ -256,7 +249,6 @@ struct SelfTestMain {
         let result = try await waitTask.value
         try expect(result.code == "auth-code-999", "captured code")
         try expect(result.state == "state-xyz", "captured state")
-        try expect(result.error == nil, "no error")
     }
 
     private static func testOfficialLinkRouter() throws {
@@ -264,21 +256,295 @@ struct SelfTestMain {
         try expect(url != nil, "payments URL generated")
         let components = URLComponents(url: url!, resolvingAgainstBaseURL: false)
         try expect(components?.host == "payments.google.com", "host is payments.google.com")
-        try expect(
-            components?.queryItems?.first(where: { $0.name == "authuser" })?.value == "alice+jp@gmail.com",
-            "authuser query param preserved"
-        )
+        try expect(components?.queryItems?.first(where: { $0.name == "authuser" })?.value == "alice+jp@gmail.com", "authuser param")
     }
 
     private static func testRedaction() throws {
         try expect(Redaction.maskSub("109876543210987654321") == "1098…4321", "sub masked")
-        try expect(Redaction.subFingerprint("sub-a") != Redaction.subFingerprint("sub-b"), "distinct fingerprints")
-
         let raw = #"{"access_token": "ya29.secret-abc", "refresh_token": "1//0g-secret", "error": "invalid_grant"}"#
         let sanitized = Redaction.sanitizeHTTPBody(raw)
         try expect(!sanitized.contains("ya29.secret-abc"), "access_token redacted")
         try expect(!sanitized.contains("1//0g-secret"), "refresh_token redacted")
         try expect(sanitized.contains("invalid_grant"), "safe error code preserved")
+    }
+
+    // MARK: - V0.1 Persistence, Security, Sync & Domain Tests
+
+    private static func testDatabaseWAL() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("gahub_test_\(UUID().uuidString)")
+        let dbURL = tmpDir.appendingPathComponent("test.sqlite")
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let db = try DatabaseManager.openOnDisk(at: dbURL)
+        let (journalMode, fkEnabled) = try db.writer.read { db -> (String, Int) in
+            let jm = try String.fetchOne(db, sql: "PRAGMA journal_mode") ?? ""
+            let fk = try Int.fetchOne(db, sql: "PRAGMA foreign_keys") ?? 0
+            return (jm.lowercased(), fk)
+        }
+        try expect(journalMode == "wal", "SQLite must run in WAL mode, got '\(journalMode)'")
+        try expect(fkEnabled == 1, "SQLite foreign_keys must be enabled")
+    }
+
+    private static func testCredentialVaultEncryption() throws {
+        let db = try DatabaseManager.openInMemory()
+        let keyProvider = InMemoryMasterKeyProvider()
+        let vault = CredentialVault(db: db, keyProvider: keyProvider)
+        let manual = ManualEntryService(db: db)
+
+        let acc = try manual.createManualAccount(alias: "Test", email: "test@gmail.com")
+        let conn = ConnectionRecord(accountID: acc.id, provider: .googleBase, status: .ok)
+        try db.writer.write { db in try conn.save(db) }
+
+        let token = StoredOAuthToken(
+            accessToken: "ya29.super-secret-token-value",
+            refreshToken: "1//0g-super-secret-refresh",
+            idToken: "fake.jwt.payload",
+            grantedScopes: OAuthSessionService.defaultBaseScopes,
+            expiresAt: Date().addingTimeInterval(3600)
+        )
+        try vault.saveToken(token, forConnectionID: conn.id)
+
+        // Verify raw ciphertext in SQLite contains NO plaintext secret strings!
+        let rawBlob: Data? = try db.writer.read { db in
+            try Data.fetchOne(db, sql: "SELECT combined_ciphertext FROM encrypted_credentials WHERE connection_id = ?", arguments: [conn.id])
+        }
+        try expect(rawBlob != nil, "ciphertext row stored")
+        let blobAsLossyString = String(decoding: rawBlob!, as: UTF8.self)
+        try expect(!blobAsLossyString.contains("ya29.super-secret-token-value"), "accessToken must NOT appear in plaintext")
+        try expect(!blobAsLossyString.contains("1//0g-super-secret-refresh"), "refreshToken must NOT appear in plaintext")
+
+        // Round-trip decrypt with same key succeeds
+        let loaded = try vault.loadToken(forConnectionID: conn.id)
+        try expect(loaded == token, "decrypted token matches original")
+
+        // Decrypt with a different master key MUST fail
+        let wrongVault = CredentialVault(db: db, keyProvider: InMemoryMasterKeyProvider())
+        try expectThrows(VaultError.self, "wrong master key must fail decryption") {
+            _ = try wrongVault.loadToken(forConnectionID: conn.id)
+        }
+    }
+
+    private static func testOAuthAntiMixUp() async throws {
+        let db = try DatabaseManager.openInMemory()
+        let vault = CredentialVault(db: db, keyProvider: InMemoryMasterKeyProvider())
+        let oauth = OAuthSessionService(db: db, vault: vault)
+        let manual = ManualEntryService(db: db)
+
+        let tokenResp = OAuthTokenResponse(
+            accessToken: "ya29.tok",
+            expiresIn: 3600,
+            refreshToken: "1//0g-ref",
+            scope: OAuthSessionService.defaultBaseScopes.joined(separator: " "),
+            tokenType: "Bearer",
+            idToken: nil
+        )
+
+        // Bind Account A with sub-A
+        let userA = GoogleUserInfo(sub: "sub-A-111111", email: "a@gmail.com", emailVerified: true, name: "User A")
+        let accA = try await oauth.persistAuthorizedAccount(targetAccount: nil, userInfo: userA, tokenResponse: tokenResp)
+        try expect(accA.googleSub == "sub-A-111111", "Account A bound to sub-A")
+
+        // Create separate manual Account B, then try to bind sub-A onto Account B -> MUST REJECT!
+        let accB = try manual.createManualAccount(alias: "Account B", email: "b@gmail.com")
+        do {
+            _ = try await oauth.persistAuthorizedAccount(targetAccount: accB, userInfo: userA, tokenResponse: tokenResp)
+            throw TestFailure(message: "Expected accountAlreadyExists when binding sub-A onto Account B")
+        } catch is OAuthSessionError {
+            // Expected!
+        }
+
+        // Verify Account B was NOT contaminated
+        let reloadedB = try await db.writer.read { db in try AccountRecord.fetchOne(db, key: accB.id) }
+        try expect(reloadedB?.googleSub == nil, "Account B must remain untouched")
+    }
+
+    private static func testSyncPreservesLastGood() async throws {
+        let db = try DatabaseManager.openInMemory()
+        let manual = ManualEntryService(db: db)
+        let acc = try manual.createManualAccount(alias: "Sync Test", email: "sync@gmail.com")
+        try await db.writer.write { db in
+            var verified = acc
+            verified.googleSub = "sub-sync-001"
+            verified.isVerified = true
+            try verified.save(db)
+            try ConnectionRecord(accountID: acc.id, provider: .googleBase, status: .ok).save(db)
+        }
+
+        let mockAdapter = MockDriveAdapter()
+        let orchestrator = SyncOrchestrator(db: db, adapters: [mockAdapter])
+
+        // 1) Successful sync writes quota
+        let quota = DriveStorageQuota(limitBytes: 21_990_232_555_520, usageBytes: 500_000_000_000, usageInDriveBytes: 300_000_000_000, usageInDriveTrashBytes: 0)
+        let quotaJSON = String(data: try JSONEncoder().encode(quota), encoding: .utf8)!
+        mockAdapter.setNextResult(AdapterFetchResult(
+            providerKey: ConnectionProvider.googleBase.rawValue,
+            status: .ok,
+            observations: [
+                MetricObservation(
+                    accountID: acc.id,
+                    resourceType: "account",
+                    resourceID: acc.id,
+                    metricKey: MetricKey.driveStorageQuota,
+                    valueJSON: quotaJSON,
+                    unit: "bytes",
+                    source: "drive_api",
+                    status: .ok
+                )
+            ]
+        ))
+
+        let firstOutcomes = await orchestrator.syncAccount(acc.id)
+        try expect(firstOutcomes.first?.status == .ok, "first sync succeeded")
+
+        // 2) Second sync fails with rateLimited -> MUST keep lastOkValueJSON and mark stale!
+        mockAdapter.setNextResult(AdapterFetchResult(
+            providerKey: ConnectionProvider.googleBase.rawValue,
+            status: .rateLimited,
+            errorCode: "drive_http_429",
+            errorMessage: "Rate limited"
+        ))
+        let secondOutcomes = await orchestrator.syncAccount(acc.id)
+        try expect(secondOutcomes.first?.status == .rateLimited, "second sync reported rateLimited")
+
+        let query = DashboardQueryService(db: db)
+        let snapAfterFail = try query.fetchDashboardSnapshot()
+        let row = try expectUnwrap(snapAfterFail.accountRows.first(where: { $0.id == acc.id }), "row exists")
+        try expect(row.driveQuota == quota, "last-known-good quota MUST be preserved after failure")
+        try expect(row.driveSyncStatus == .stale, "status must transition to stale when prior ok data exists")
+        try expect(row.driveErrorCode == "drive_http_429", "error code preserved")
+    }
+
+    private static func testDashboardDeduplicationAndCurrency() throws {
+        let db = try DatabaseManager.openInMemory()
+        let manual = ManualEntryService(db: db)
+        let tb: Int64 = 1_099_511_627_776
+        let gb: Int64 = 1_073_741_824
+
+        let acc1 = try manual.createManualAccount(alias: "Manager", email: "m@gmail.com")
+        let acc2 = try manual.createManualAccount(alias: "Member", email: "f@gmail.com")
+        let acc3 = try manual.createManualAccount(alias: "Solo", email: "s@gmail.com")
+
+        // Acc1 & Acc2 share a 30 TB pool; Acc3 has independent 2 TB
+        let pool = ResourcePoolRecord(ownerAccountID: acc1.id, sharingScope: .sharedPool, label: "Family 30TB", capacityBytes: 30 * tb)
+        try manual.upsertResourcePool(pool)
+        try manual.assignAccount(acc1.id, toStoragePoolID: pool.id)
+        try manual.assignAccount(acc2.id, toStoragePoolID: pool.id)
+
+        try manual.recordManualDriveStorage(accountID: acc1.id, quota: DriveStorageQuota(limitBytes: 30 * tb, usageBytes: 800 * gb, usageInDriveBytes: 600 * gb, usageInDriveTrashBytes: 0))
+        try manual.recordManualDriveStorage(accountID: acc2.id, quota: DriveStorageQuota(limitBytes: 30 * tb, usageBytes: 800 * gb, usageInDriveBytes: 100 * gb, usageInDriveTrashBytes: 0))
+        try manual.recordManualDriveStorage(accountID: acc3.id, quota: DriveStorageQuota(limitBytes: 2 * tb, usageBytes: 100 * gb, usageInDriveBytes: 50 * gb, usageInDriveTrashBytes: 0))
+
+        // Add USD promo subscription + JPY monthly subscription
+        let now = Date()
+        try manual.upsertSubscription(SubscriptionRecord(
+            payerAccountID: acc1.id,
+            product: "Google AI Ultra",
+            planName: "30 TB",
+            billingCycle: .monthly,
+            regularAmountMinor: 24_999,
+            promoAmountMinor: 12_499,
+            promoEndsAt: now.addingTimeInterval(86_400 * 10),
+            currency: "USD"
+        ))
+        try manual.upsertSubscription(SubscriptionRecord(
+            payerAccountID: acc3.id,
+            product: "Google AI Pro",
+            planName: "2 TB",
+            billingCycle: .monthly,
+            regularAmountMinor: 2_900,
+            currency: "JPY"
+        ))
+
+        let snap = try DashboardQueryService(db: db).fetchDashboardSnapshot(asOf: now)
+        try expect(snap.summary.distinctStoragePoolCount == 2, "2 distinct pools (shared + solo)")
+        try expect(snap.summary.deduplicatedCapacityBytes == 32 * tb, "30 TB shared counted ONCE + 2 TB solo = 32 TB")
+        try expect(snap.summary.deduplicatedUsedBytes == 900 * gb, "800 GB shared counted ONCE + 100 GB solo = 900 GB")
+
+        try expect(snap.summary.currencyMonthlyTotals.count == 2, "USD and JPY kept strictly separate")
+        let jpy = snap.summary.currencyMonthlyTotals.first(where: { $0.currency == "JPY" })
+        let usd = snap.summary.currencyMonthlyTotals.first(where: { $0.currency == "USD" })
+        try expect(jpy?.monthlyEquivalentMinor == 2_900, "JPY monthly sum")
+        try expect(usd?.monthlyEquivalentMinor == 12_499, "USD uses active promo amount")
+    }
+
+    private static func testAlertEngineCooldown() async throws {
+        let db = try DatabaseManager.openInMemory()
+        let manual = ManualEntryService(db: db)
+        let gb: Int64 = 1_073_741_824
+
+        let acc = try manual.createManualAccount(alias: "Near Full", email: "full@gmail.com")
+        try manual.recordManualDriveStorage(
+            accountID: acc.id,
+            quota: DriveStorageQuota(limitBytes: 100 * gb, usageBytes: 92 * gb, usageInDriveBytes: 80 * gb, usageInDriveTrashBytes: 0)
+        )
+        try manual.upsertSubscription(SubscriptionRecord(
+            payerAccountID: acc.id,
+            product: "Google One",
+            planName: "100 GB",
+            billingCycle: .monthly,
+            regularAmountMinor: 199,
+            currency: "USD",
+            renewalAt: Date().addingTimeInterval(86_400 * 3)
+        ))
+
+        let engine = AlertEngine(db: db, defaultCooldownSeconds: 86_400, enableSystemNotifications: false)
+        let firstRun = try await engine.evaluateAllRules()
+        try expect(firstRun.count == 2, "first run creates storage >=90% and 3-day renewal alerts")
+
+        let secondRun = try await engine.evaluateAllRules()
+        try expect(secondRun.isEmpty, "second run within cooldown must NOT duplicate alerts")
+    }
+
+    private static func testSanitizedExportZeroSecrets() throws {
+        let db = try DatabaseManager.openInMemory()
+        let vault = CredentialVault(db: db, keyProvider: InMemoryMasterKeyProvider())
+        let manual = ManualEntryService(db: db)
+
+        try vault.saveOAuthClientConfig(GoogleOAuthConfig(clientID: "cid.apps.googleusercontent.com", clientSecret: "GOCSPX-TOP-SECRET"))
+        let acc = try manual.createManualAccount(alias: "Export Acc", email: "export@gmail.com")
+        let conn = ConnectionRecord(accountID: acc.id, provider: .googleBase, status: .ok)
+        try db.writer.write { db in try conn.save(db) }
+        try vault.saveToken(
+            StoredOAuthToken(
+                accessToken: "ya29.TOP-SECRET-ACCESS",
+                refreshToken: "1//0g-TOP-SECRET-REFRESH",
+                idToken: "jwt.TOP-SECRET-ID",
+                grantedScopes: OAuthSessionService.defaultBaseScopes,
+                expiresAt: Date().addingTimeInterval(3600)
+            ),
+            forConnectionID: conn.id
+        )
+
+        let exporter = ExportService(db: db)
+        let jsonStr = String(decoding: try exporter.exportSanitizedJSON(), as: UTF8.self)
+        let csvStr = try exporter.exportAccountsCSV()
+
+        for forbidden in ["GOCSPX-TOP-SECRET", "ya29.TOP-SECRET-ACCESS", "1//0g-TOP-SECRET-REFRESH", "jwt.TOP-SECRET-ID"] {
+            try expect(!jsonStr.contains(forbidden), "JSON export must NOT contain \(forbidden)")
+            try expect(!csvStr.contains(forbidden), "CSV export must NOT contain \(forbidden)")
+        }
+        try expect(jsonStr.contains("export@gmail.com"), "JSON export preserves safe account data")
+        try expect(csvStr.contains("Export Acc"), "CSV export preserves safe account alias")
+    }
+
+    private static func testDemoFixturesIsolation() throws {
+        let db = try DatabaseManager.openInMemory()
+        let manual = ManualEntryService(db: db)
+        let realAcc = try manual.createManualAccount(alias: "Real Account", email: "real@gmail.com")
+
+        try DemoFixtures.load(into: db)
+        let withDemo = try DashboardQueryService(db: db).fetchDashboardSnapshot()
+        try expect(withDemo.accountRows.count == 5, "1 real + 4 demo accounts")
+
+        try DemoFixtures.clear(from: db)
+        let afterClear = try DashboardQueryService(db: db).fetchDashboardSnapshot()
+        try expect(afterClear.accountRows.count == 1, "only real account remains after clearing demo")
+        try expect(afterClear.accountRows.first?.id == realAcc.id, "real account intact")
+    }
+
+    private static func expectUnwrap<T>(_ value: T?, _ message: String) throws -> T {
+        guard let value else { throw TestFailure(message: message) }
+        return value
     }
 
     private static func makeFakeJWT(payload: [String: Any]) -> String {

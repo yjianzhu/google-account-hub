@@ -12,6 +12,10 @@ let package = Package(
             targets: ["GoogleAccountHubCore"]
         ),
         .executable(
+            name: "GoogleAccountHub",
+            targets: ["GoogleAccountHubApp"]
+        ),
+        .executable(
             name: "gahub-phase0",
             targets: ["GoogleAccountHubCLI"]
         ),
@@ -20,10 +24,27 @@ let package = Package(
             targets: ["GoogleAccountHubSelfTest"]
         ),
     ],
+    dependencies: [
+        .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.12.0"),
+    ],
     targets: [
         .target(
             name: "GoogleAccountHubCore",
+            dependencies: [
+                .product(name: "GRDB", package: "GRDB.swift"),
+            ],
             path: "Sources/GoogleAccountHubCore",
+            swiftSettings: [
+                .enableUpcomingFeature("ExistentialAny"),
+            ]
+        ),
+        .executableTarget(
+            name: "GoogleAccountHubApp",
+            dependencies: [
+                "GoogleAccountHubCore",
+                .product(name: "GRDB", package: "GRDB.swift"),
+            ],
+            path: "Sources/GoogleAccountHubApp",
             swiftSettings: [
                 .enableUpcomingFeature("ExistentialAny"),
             ]
@@ -38,7 +59,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "GoogleAccountHubSelfTest",
-            dependencies: ["GoogleAccountHubCore"],
+            dependencies: [
+                "GoogleAccountHubCore",
+                .product(name: "GRDB", package: "GRDB.swift"),
+            ],
             path: "Sources/GoogleAccountHubSelfTest",
             swiftSettings: [
                 .enableUpcomingFeature("ExistentialAny"),
