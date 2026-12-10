@@ -1,44 +1,53 @@
-# Google Account Hub (macOS 原生版)
+# Google Account Hub（v1.0 跨平台 WebUI 版）
 
-个人自用、本地优先、只读监控的原生 macOS（Swift 6 + SwiftUI + GRDB）Google 多账号资源管理应用。
+跨平台（macOS / Linux / Windows）、本地优先、只读监控的 **Google 多账号资源管理控制台**。
 
-## 核心特性（V0.1 MVP）
+## 核心架构升级（v1.0）
 
-- **纯原生 macOS 15+ 应用**：App 内置仅监听本机回环地址的扩展接收器，直接通过 SwiftPM 编译并组装为标准 `GoogleAccountHub.app`（支持主窗口 + `MenuBarExtra` 菜单栏快捷状态 + 原生 `UNUserNotificationCenter` 提醒）。
-- **已验证的多账号 OAuth 2.0 方案**：采用系统默认浏览器 + PKCE (`S256`) + 临时 `127.0.0.1` 回环监听，基于 Phase 0 实测通过的 `Desktop app` + `In Production` + Non-Sensitive `drive.file` 权限，避免 Testing 模式 7 天 Refresh Token 过期，严格校验 `id_token.sub` 与 `userinfo.sub` 杜绝串号。
-- **信封加密本地凭证库**：macOS Keychain 仅保存 1 把 256-bit 主密钥，各账号 OAuth Token 与 Desktop OAuth 客户端配置经 `CryptoKit` (`AES.GCM`) 加密后存入本地 SQLite（WAL 模式），磁盘、日志和导出文件零明文凭证。
-- **精准多账号官方页面跳转**：适配同一浏览器多账号混登习惯，所有官方入口自动拼接 `?authuser=<email>`。
-- **Drive / Google One 容量与共享存储池去重**：按 Google One 1024 进制口径展示总容量、Drive 用量与非 Drive 推算用量（Gmail + 相册），支持创建共享存储池并按池去重，提供 Swift Charts 历史趋势图。
-- **原币种订阅与 GCP 赠金台账**：按原币种最小整数单位记录套餐、优惠期与续费日期，严格按原币种分组汇总（不做跨币种汇率合并），提前 7 天 / 1 天自动提醒。
-- **AGY 模块插件化预留**：预留 `AntigravityAdapterStub` 槽位与占位视图，待提供具体数据源方案后直接接入。
+- **彻底告别 Chrome 开发者扩展与静态 HTML 抓取**：采用「**1 账号 = 1 独立隔离正版 Chrome Profile + 无头后台 CDP/Playwright 双层采集**」，物理防串号、不碰日常浏览器 Cookie、完整执行 Google SPA 与嵌入 iframe。
+- **登录一次，后续无感知全量同步**：
+  - **桌面端（macOS / Windows / Linux 桌面）**：自动拉起本机正版 Chrome（无自动化标识，完整支持 Passkey / 2FA），登录完成后立即在热会话窗口期无头并行扫全 8 大模块；
+  - **无头服务器（Linux / NAS / Docker，无 `DISPLAY`）**：WebUI 内置实时安全登录视口（CDP Screencast over WebSocket），登录完成自动关闭视口并在同一热会话实例上立即完成全量采集。
+- **8 大信息模块全量自动覆盖**：
+  1. 账号身份与会话健康度（`WIZ_global_data` 强校验）
+  2. Drive & Google One 细分类存储（Drive / Gmail / Google Photos / 家庭成员各自占用）
+  3. Google AI Ultra / AI Pro 套餐等级、付款人/共享角色与 AI Credits
+  4. 全渠道订阅（Google Payments + Google Play + YouTube 会员），按原币种分组统计，区分优惠期与常规价
+  5. 付款资料地区 (`payments_country`) 与 Google Play 地区 (`play_country`) 双维护
+  6. Google 家庭组管理员/成员目录，自动关联 Hub 账号并自动创建共享存储池去重
+  7. GCP 项目、结算账号、免费试用/促销赠金余额与到期倒计时（支持控制台无头采集 + 可选官方 REST API 扫描 VM/GPU/盘/IP 闲置风险）
+  8. AGY / AI 额度插件槽位预留
+- **本地安全与隐私**：SQLite WAL 存储、AES-256-GCM 信封加密凭证库、默认仅监听 `127.0.0.1` + Origin 防护、脱敏 JSON/CSV 一键导出、删除账号一键彻底销毁隔离 Chrome Profile。
 
 ## 快速开始
 
-### 1. 运行自动化测试
+环境要求：**Node.js >= 22.5** + 本机已安装 **Google Chrome**（或 Chromium / Edge / Brave，也可通过 `GAHUB_CHROME_PATH` 指定路径）。
 
 ```bash
-swift run gahub-test
+# 1. 安装依赖
+npm install
+
+# 2. 开发模式启动（后端 :47820 + Vite 热更新前端 :5173）
+npm run dev
+
+# 或：编译生产包并由单进程直接托管 WebUI（http://127.0.0.1:47820）
+npm run build
+npm start
 ```
 
-### 2. 编译并启动原生 macOS App
+### 运行测试与无头 Chrome CDP 探针
 
 ```bash
-./scripts/bundle_app.sh debug
-open build/GoogleAccountHub.app
-```
+# 全量单元测试 + API 集成测试
+npm test
 
-首次启动后：
-1. 进入 **设置 (`⌘,`)** → 点击 **导入 `client_secret_*.json`**（详见 [docs/oauth-setup.md](docs/oauth-setup.md)）。
-2. 在设置中打开 **browser-extension** 文件夹，在 Chrome 的 `chrome://extensions` 开启开发者模式并加载该文件夹。已安装旧版时请点「重新加载」。
-3. 首次连接时选择 Google 账号并授权。此后 App 运行期间每小时自动更新，未完成项约每 15 分钟自动重试。Drive 通过官方 API 同步，Chrome 关闭时也能更新。
-4. Chrome 已运行且已加载扩展时，扩展在后台检查订阅、家庭组、存储分项和付款地区，复用已加载的官方页或通过登录会话读取官方 HTML。同步不会启动 Chrome、打开窗口或新建标签页。页面需要交互、仅有动态内容或身份不明确时，保留最近一次成功的数据。
-5. 也可在设置页点击 **载入演示数据** 预览完整仪表盘，体验后随时一键清除。
+# 探测本机跨平台浏览器环境与无头 Chrome CDP 能力
+npm run probe
+```
 
 ## 目录结构
 
-- `Sources/GoogleAccountHubCore/`：数据库（GRDB WAL）、信封加密、OAuth/PKCE、Drive Adapter、同步编排器、提醒引擎与脱敏导出。
-- `Sources/GoogleAccountHubApp/`：SwiftUI 原生 macOS 界面与 `MenuBarExtra`。
-- `Sources/GoogleAccountHubCLI/`：Phase 0 命令行验证工具 `gahub-phase0`。
-- `Sources/GoogleAccountHubSelfTest/`：无 Xcode 依赖的自动化测试入口 `gahub-test`。
-- `scripts/bundle_app.sh`：组装并本地 ad-hoc 签名 `build/GoogleAccountHub.app`。
-- `docs/`：OAuth 配置指引与 Phase 0 实测验证记录。
+- `packages/shared/`：前后端共享领域类型、原币种与 Google One 1024 进制格式化器、白名单官方直达路由。
+- `packages/server/`：Node.js 22 后端（SQLite WAL、AES-256-GCM Vault、隔离 Chrome 登录与无头 CDP 控制器、9 路双层 Google 提取器、可选 Drive/GCP 官方 API、提醒引擎与 SSE/WebSocket 接口）。
+- `packages/web/`：React 19 + Vite + Tailwind CSS + Recharts 跨平台 WebUI 控制台。
+- `docs/`：数据源可行性记录与可选 OAuth 客户端配置指引。

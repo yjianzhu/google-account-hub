@@ -1,15 +1,15 @@
-# SwiftPM & Xcode
-.build/
-.swiftpm/
+# Dependencies & Build
+node_modules/
+dist/
 build/
-DerivedData/
-*.xcodeproj
-*.xcworkspace
+.vite/
+*.tsbuildinfo
 
-# macOS
+# OS
 .DS_Store
+Thumbs.db
 
-# Local secrets & OAuth credentials (NEVER commit)
+# Local secrets, databases, browser profiles & OAuth credentials (NEVER commit)
 .env
 .env.*
 client_secret*.json
@@ -18,6 +18,9 @@ client_secret*.json
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+*.key
 secrets/
 local/
 local_secrets/
+.gahub-data/
+profiles/

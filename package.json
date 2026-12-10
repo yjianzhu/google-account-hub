@@ -1,0 +1,28 @@
+{
+  "name": "google-account-hub",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Cross-platform local-first Google multi-account resource hub with WebUI and isolated Chrome headless CDP sync",
+  "workspaces": [
+    "packages/shared",
+    "packages/server",
+    "packages/web"
+  ],
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n server,web -c cyan,magenta \"npm --workspace=@gahub/server run dev\" \"npm --workspace=@gahub/web run dev\"",
+    "build": "npm --workspace=@gahub/shared run build && npm --workspace=@gahub/server run build && npm --workspace=@gahub/web run build",
+    "start": "node --no-warnings=ExperimentalWarning packages/server/dist/index.js",
+    "test": "npm --workspace=@gahub/shared run test && npm --workspace=@gahub/server run test",
+    "typecheck": "npm --workspace=@gahub/shared run typecheck && npm --workspace=@gahub/server run typecheck && npm --workspace=@gahub/web run typecheck",
+    "probe": "node --no-warnings=ExperimentalWarning --import tsx packages/server/src/cli/probe.ts"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.9"
+  }
+}

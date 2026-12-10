@@ -54,3 +54,12 @@
 - [x] 两个独立真实账号完成 OAuth 授权与 Drive `about.get` 只读查询，确认 `sub` 独立且不串号。
 - [x] 确认 Non-Sensitive Scope **`drive.file`** 在 **`In Production`** 模式下可用、无 Restricted 拦截、且成功验证 `refresh_token` 刷新复查。
 - [x] 全过程无任何明文 Token 写入文件、日志、Git 或终端输出；`local/` 目录已加入 `.gitignore`。
+
+---
+
+## 3. v1.0 跨平台无头 Chrome CDP 引擎实测记录（2026-12-10）
+
+- **测试环境**：Linux x86_64 · Node.js `v22.17.0` · `/usr/bin/google-chrome` (`152.0.7977.64`) · 无图形界面（`DISPLAY` 未设置）。
+- **验证结论**：
+  - 独立 `--user-data-dir` + `--headless=new --remote-debugging-port=0` 配合 `playwright-core.connectOverCDP` 启动、连接、读取 `window.WIZ_global_data`、捕获 CDP `Page.screencastFrame` 视频流以及退出释放进程全部实测通过，退出码 `0`，无残留僵尸 Chrome 进程。
+  - 桌面有图形界面时，登录阶段采用 100% 纯净无调试参数的正版 Chrome（`launchStockDesktopChrome`），彻底避免 `HeadlessChrome` / `webdriver` 标识；无头服务器自动切换至 WebUI 实时安全视口（CDP Screencast over WebSocket），登录完成后直接复用同一热会话实例（`recent_auth` 窗口）完成 9 路并发采集。
