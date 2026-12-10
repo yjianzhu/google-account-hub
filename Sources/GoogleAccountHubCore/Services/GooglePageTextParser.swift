@@ -343,6 +343,38 @@ public enum GooglePageTextParser {
         return nil
     }
 
+    /// The extension supplies one semantic card, with its visible title first for third-party products.
+    static func subscriptionCard(_ text: String, pageType: IngestPageType) -> ParsedSubscriptionCandidate? {
+        let lines = text.components(separatedBy: .newlines).filter { !$0.isEmpty }
+        guard let title = lines.first, title.count <= 160,
+              priceRegex.numberOfMatches(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text)) == 1,
+              let (currency, amount) = extractFirstPrice(in: text) else { return nil }
+        let products = Set(knownProducts.filter { text.localizedCaseInsensitiveContains($0.pattern) }.map(\.canonical))
+        guard products.count <= 1 else { return nil }
+        let product = products.first ?? title
+        let lower = text.lowercased()
+        let status: String
+        if ["已取消", "cancelled", "canceled"].contains(where: lower.contains) { status = "cancelled" }
+        else if ["暂停", "paused"].contains(where: lower.contains) { status = "paused" }
+        else if ["有效", "生效中", "续订", "下次", "renews", "next payment", "active subscription"].contains(where: lower.contains)
+                    || lines.contains(where: { $0.lowercased() == "active" }) { status = "active" }
+        else { status = "unknown" }
+        return ParsedSubscriptionCandidate(product: product, planName: extractPlanName(in: text, product: product),
+            channel: pageType == .playSubscriptions || lower.contains("google play") ? "Google Play" : "Google",
+            billingCycle: extractBillingCycle(in: text), regularAmountMinor: amount, currency: currency,
+            renewalAt: renewalDate(in: lines), status: status)
+    }
+
+    private static func renewalDate(in lines: [String]) -> Date? {
+        for (index, line) in lines.enumerated() {
+            let label = line.lowercased()
+            if ["续订", "续费", "下次", "renews", "renewal", "next payment", "next billing"].contains(where: label.contains) {
+                return extractDate(in: lines[index...].prefix(2).joined(separator: " "))
+            }
+        }
+        return nil
+    }
+
     private static func parseSubscriptions(lines: [String], pageType: IngestPageType) -> [ParsedSubscriptionCandidate] {
         var found: [ParsedSubscriptionCandidate] = []
         var seenProducts: Set<String> = []
@@ -355,7 +387,9 @@ public enum GooglePageTextParser {
 
             // Look in a compact 6-line neighborhood around the product name for price, plan & renewal date
             let windowEnd = min(lines.count - 1, idx + 6)
-            let blockLines = Array(lines[idx...windowEnd])
+            let blockLines = [line] + lines[(idx + 1)..<(windowEnd + 1)].prefix { next in
+                !knownProducts.contains { next.localizedCaseInsensitiveContains($0.pattern) }
+            }
             let blockText = blockLines.joined(separator: " ")
 
             guard let (currency, amountMinor) = extractFirstPrice(in: blockText) else {
@@ -461,7 +495,7 @@ public enum GooglePageTextParser {
         {
             return .monthly
         }
-        return .monthly
+        return .other
     }
 
     private static func extractPlanName(in text: String, product: String) -> String {

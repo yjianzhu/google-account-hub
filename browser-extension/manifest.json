@@ -1,11 +1,10 @@
 {
   "manifest_version": 3,
   "name": "Google Account Hub Sync",
-  "version": "0.2.1",
-  "description": "零配置直连本地 macOS Google Account Hub：自动同步 Google One / 订阅 / Payments 地区与家庭组信息，无需注册桥接、不碰 Cookie。",
+  "version": "0.3.0",
+  "description": "连接 Google 账号时，在本机同步订阅、家庭组、存储分项和付款地区。",
   "permissions": [
-    "activeTab",
-    "storage"
+    "activeTab"
   ],
   "host_permissions": [
     "http://127.0.0.1:47821/*",
@@ -27,7 +26,18 @@
         "https://myaccount.google.com/*",
         "https://play.google.com/store/account/*"
       ],
-      "js": ["content.js"],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "http://127.0.0.1/sync*"
+      ],
+      "js": [
+        "handoff.js"
+      ],
       "run_at": "document_idle"
     }
   ],

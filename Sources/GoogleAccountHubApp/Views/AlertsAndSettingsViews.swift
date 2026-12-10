@@ -92,7 +92,7 @@ struct SettingsView: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(appState.extensionConnected ? .green : .secondary)
                 }
-                Text("在 Chrome 打开 chrome://extensions 开启开发者模式，把 browser-extension 目录拖进去一次即生效——之后在 App 点「同步订阅/家庭」会自动提取并关闭临时标签页。")
+                Text("在 chrome://extensions 开启开发者模式，选择「加载已解压的扩展程序」并选中 browser-extension 文件夹。已安装旧版时请点「重新加载」。登录时会自动检查订阅、家庭组、存储分项和付款地区。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 HStack(spacing: 10) {

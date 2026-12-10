@@ -4,7 +4,7 @@
 
 ## 核心特性（V0.1 MVP）
 
-- **纯原生 macOS 15+ 应用**：无常驻本地 Web 服务、无 Python Sidecar，直接通过 SwiftPM 编译并组装为标准 `GoogleAccountHub.app`（支持主窗口 + `MenuBarExtra` 菜单栏快捷状态 + 原生 `UNUserNotificationCenter` 提醒）。
+- **纯原生 macOS 15+ 应用**：App 内置仅监听本机回环地址的扩展接收器，直接通过 SwiftPM 编译并组装为标准 `GoogleAccountHub.app`（支持主窗口 + `MenuBarExtra` 菜单栏快捷状态 + 原生 `UNUserNotificationCenter` 提醒）。
 - **已验证的多账号 OAuth 2.0 方案**：采用系统默认浏览器 + PKCE (`S256`) + 临时 `127.0.0.1` 回环监听，基于 Phase 0 实测通过的 `Desktop app` + `In Production` + Non-Sensitive `drive.file` 权限，避免 Testing 模式 7 天 Refresh Token 过期，严格校验 `id_token.sub` 与 `userinfo.sub` 杜绝串号。
 - **信封加密本地凭证库**：macOS Keychain 仅保存 1 把 256-bit 主密钥，各账号 OAuth Token 与 Desktop OAuth 客户端配置经 `CryptoKit` (`AES.GCM`) 加密后存入本地 SQLite（WAL 模式），磁盘、日志和导出文件零明文凭证。
 - **精准多账号官方页面跳转**：适配同一浏览器多账号混登习惯，所有官方入口自动拼接 `?authuser=<email>`。
@@ -29,8 +29,10 @@ open build/GoogleAccountHub.app
 
 首次启动后：
 1. 进入 **设置 (`⌘,`)** → 点击 **导入 `client_secret_*.json`**（详见 [docs/oauth-setup.md](docs/oauth-setup.md)）。
-2. 点击右上角 **OAuth 添加账号 (`⇧⌘O`)**，在浏览器中依次选择你的 Google 账号即可自动同步真实 Drive 容量。
-3. 也可在设置页点击 **载入演示数据** 预览完整仪表盘，体验后随时一键清除。
+2. 在设置中打开 **browser-extension** 文件夹，在 Chrome 的 `chrome://extensions` 开启开发者模式并加载该文件夹。已安装旧版时请点「重新加载」。
+3. 点击 **连接 Google 账号并同步**，选择账号一次。Drive 通过官方 API 同步；同一浏览器配置中的扩展分别检查 Google Payments 和 Play 订阅、家庭组、Google One 存储分项、付款地区。扩展仅在任务或手动导入时读取页面。
+4. 在 App 查看每项结果。Google 要求再次验证时，在保留的标签页中完成验证，再点 **重试未完成项**。缺少扩展时可先使用 Drive，之后补同步。
+5. 也可在设置页点击 **载入演示数据** 预览完整仪表盘，体验后随时一键清除。
 
 ## 目录结构
 

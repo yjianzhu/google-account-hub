@@ -46,6 +46,14 @@ public enum SidebarSection: String, CaseIterable, Identifiable, Sendable {
     public static let secondarySections: [SidebarSection] = [.cloud, .family, .aiQuota, .alerts]
 }
 
+struct AccountSyncReport: Codable {
+    var generation: UUID
+    var pages: [BrowserSyncSource: BrowserSyncStatus]
+    var drive: BrowserSyncStatus?
+    var pending: Bool { pages.values.contains(.pending) || drive == .pending }
+    var needsRetry: Bool { pages.values.contains { !$0.successful } || drive == .retry }
+}
+
 @MainActor
 @Observable
 final class AppState {
@@ -70,8 +78,21 @@ final class AppState {
     var storageHistory: [StorageHistoryPoint] = []
     var ingestServerPort: UInt16 = 0
     var extensionConnected: Bool = false
-    var browserSyncAccountName: String?
-    var browserSyncCompletedPages: Set<String> = []
+    var visibleReportAccountID: String?
+    private(set) var syncReports: [String: AccountSyncReport] = {
+        guard let data = UserDefaults.standard.data(forKey: "accountSyncReports"),
+              let reports = try? JSONDecoder().decode([String: AccountSyncReport].self, from: data) else { return [:] }
+        return reports.mapValues { saved in
+            var report = saved
+            report.pages = saved.pages.mapValues { $0 == .pending ? .retry : $0 }
+            if report.drive == .pending { report.drive = .retry }
+            return report
+        }
+    }() {
+        didSet {
+            if let data = try? JSONEncoder().encode(syncReports) { UserDefaults.standard.set(data, forKey: "accountSyncReports") }
+        }
+    }
 
     var oauthClientConfigured: Bool = false
     var configuredClientIDPreview: String?
@@ -299,6 +320,7 @@ final class AppState {
             return
         }
 
+        let handoffID = ingestServerPort > 0 ? UUID() : nil
         isAuthorizing = true
         errorMessage = nil
         pendingAuthURL = nil
@@ -307,10 +329,11 @@ final class AppState {
             do {
                 let account = try await oauthService.authorizeBaseAccount(
                     targetAccountID: targetAccountID,
-                    openInBrowser: openInBrowser
+                    openInBrowser: false, syncJobID: handoffID
                 ) { url in
                     Task { @MainActor in
                         self.pendingAuthURL = url
+                        if openInBrowser { self.openSyncBrowser(url) }
                     }
                 }
                 isAuthorizing = false
@@ -318,8 +341,7 @@ final class AppState {
                 selectedAccountID = account.id
                 isInspectorPresented = true
                 reloadSnapshot()
-                showToast("已连接 \(account.displayName)，正在同步 Drive 容量…")
-                await syncAccount(account.id)
+                startSync(for: account, handoffID: handoffID, retryOnly: false, includeDrive: true)
             } catch {
                 isAuthorizing = false
                 pendingAuthURL = nil
@@ -453,6 +475,8 @@ final class AppState {
     func deleteAccount(_ accountID: String) {
         do {
             try manualService.deleteAccount(id: accountID)
+            if let report = syncReports.removeValue(forKey: accountID) { localIngestServer.cancelJob(report.generation) }
+            if visibleReportAccountID == accountID { visibleReportAccountID = nil }
             reloadSnapshot()
             showToast("已删除账号档案")
         } catch {
@@ -688,17 +712,8 @@ final class AppState {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.extensionConnected = true
-                    self.browserSyncCompletedPages.insert(event.pageType.rawValue)
                     _ = try? await self.alertEngine.evaluateAllRules()
                     self.reloadSnapshot()
-                    self.showToast(event.result.summaryText)
-
-                    if self.browserSyncAccountName != nil && self.browserSyncCompletedPages.count >= 3 {
-                        Task {
-                            try? await Task.sleep(for: .seconds(1.5))
-                            self.finishBrowserSyncWindow()
-                        }
-                    }
                 }
             },
             onExtensionHeartbeat: { [weak self] in
@@ -714,55 +729,72 @@ final class AppState {
         )
 
         Task {
-            if let port = try? await localIngestServer.start(port: LocalIngestServer.defaultPort) {
-                self.ingestServerPort = port
+            do {
+                self.ingestServerPort = try await localIngestServer.start(port: LocalIngestServer.defaultPort)
+            } catch {
+                self.errorMessage = "网页同步接收器未能启动：\(error.localizedDescription)"
             }
         }
     }
 
-    /// 1-click flow: opens Payments/Subscriptions, Google Families, and Google One Storage for this account
-    /// in the user's browser; the zero-registration extension auto-extracts and auto-closes helper tabs.
+    private func openSyncBrowser(_ url: URL) {
+        let workspace = NSWorkspace.shared
+        if let chrome = workspace.urlForApplication(withBundleIdentifier: "com.google.Chrome") {
+            workspace.open([url], withApplicationAt: chrome, configuration: .init()) { _, error in
+                if error != nil { Task { @MainActor in NSWorkspace.shared.open(url) } }
+            }
+        } else {
+            workspace.open(url)
+        }
+    }
+
     func startOneClickBrowserSync(for accountID: String?) {
-        let resolvedID = accountID ?? selectedAccountID ?? snapshot.accountRows.first(where: { !$0.account.isDemo })?.id
-        guard let resolvedID,
-              let row = snapshot.accountRows.first(where: { $0.id == resolvedID })
-        else {
-            showToast("请先添加一个 Google 账号")
+        guard let account = snapshot.accountRows.first(where: { $0.id == (accountID ?? selectedAccountID) })?.account,
+              !account.isDemo, !account.email.isEmpty else {
+            showToast("请先添加带邮箱的 Google 账号")
             return
         }
-        let email = row.account.email.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !email.isEmpty else {
-            errorMessage = "该账号尚未填写邮箱，无法定向打开官方页面。"
-            return
-        }
-
-        browserSyncAccountName = row.account.displayName
-        browserSyncCompletedPages = []
-        localIngestServer.beginSyncWindow(
-            accountID: row.id,
-            email: email,
-            autoCloseTabs: true,
-            durationSeconds: 75
-        )
-
-        let portals: [GooglePortal] = [.account, .families, .googleOneStorage]
-        for portal in portals {
-            openOfficialPortal(portal, email: email)
-        }
-
-        // Auto-clear progress indicator after window expiry
-        Task {
-            try? await Task.sleep(for: .seconds(75))
-            if self.browserSyncAccountName == row.account.displayName {
-                self.finishBrowserSyncWindow()
-            }
-        }
+        visibleReportAccountID = account.id
+        if syncReports[account.id]?.pending == true { return }
+        startSync(for: account, handoffID: nil, retryOnly: syncReports[account.id]?.needsRetry == true,
+                  includeDrive: account.isVerified)
     }
 
-    func finishBrowserSyncWindow() {
-        localIngestServer.endSyncWindow()
-        browserSyncAccountName = nil
-        browserSyncCompletedPages = []
+    private func startSync(for account: AccountRecord, handoffID: UUID?, retryOnly: Bool, includeDrive: Bool) {
+        let id = handoffID ?? UUID()
+        let previous = syncReports[account.id]
+        let sources = BrowserSyncSource.allCases.filter { !retryOnly || previous?.pages[$0]?.successful != true }
+        let runDrive = includeDrive && (!retryOnly || previous?.drive != .imported)
+        var pages = previous?.pages ?? [:]
+        for source in sources { pages[source] = ingestServerPort > 0 ? .pending : .extensionRequired }
+        syncReports[account.id] = AccountSyncReport(generation: id, pages: pages, drive: runDrive ? .pending : previous?.drive)
+        visibleReportAccountID = account.id
+
+        if runDrive {
+            Task {
+                let outcomes = await syncOrchestrator.syncAccount(account.id, providerFilter: ConnectionProvider.googleBase.rawValue)
+                guard syncReports[account.id]?.generation == id else { return }
+                syncReports[account.id]?.drive = outcomes.first?.status == .ok ? .imported : .retry
+                lastRefreshAt = Date()
+                reloadSnapshot()
+            }
+        }
+
+        guard !sources.isEmpty, ingestServerPort > 0 else { return }
+        localIngestServer.beginJob(id: id, accountID: account.id, email: account.email, sources: sources)
+        if handoffID == nil, let url = URL(string: "http://127.0.0.1:\(ingestServerPort)/sync#\(id.uuidString)") {
+            openSyncBrowser(url)
+        }
+        Task {
+            while syncReports[account.id]?.generation == id, let job = localIngestServer.job(id) {
+                var updated = syncReports[account.id]?.pages ?? [:]
+                updated.merge(job.statuses) { _, new in new }
+                if updated != syncReports[account.id]?.pages { syncReports[account.id]?.pages = updated }
+                if !job.statuses.values.contains(.pending) { break }
+                try? await Task.sleep(for: .milliseconds(400))
+            }
+            localIngestServer.cancelJob(id)
+        }
     }
 
     func openSmartImport(for accountID: String? = nil) {
@@ -790,7 +822,7 @@ final class AppState {
     func revealExtensionFolderInFinder() {
         let candidates = [
             URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("browser-extension"),
-            URL(fileURLWithPath: "/Users/yjianzhu/Desktop/vibe_coding/google_hub/browser-extension"),
+            Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/browser-extension"),
         ]
         if let dir = candidates.first(where: { FileManager.default.fileExists(atPath: $0.path) }) {
             NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: dir.path)

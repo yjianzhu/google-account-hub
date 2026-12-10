@@ -26,9 +26,9 @@ struct AccountsView: View {
                     ContentUnavailableView {
                         Label("暂无选中账号", systemImage: "person.crop.circle")
                     } description: {
-                        Text("点击右上角使用浏览器登录添加 Google 账号。")
+                        Text("点击右上角连接 Google 账号并同步。")
                     } actions: {
-                        Button("浏览器登录添加账号") {
+                        Button("连接 Google 账号并同步") {
                             appState.authorizeAccount()
                         }
                         .buttonStyle(.borderedProminent)
@@ -44,7 +44,7 @@ struct AccountsView: View {
                 Button {
                     appState.authorizeAccount()
                 } label: {
-                    Label("浏览器登录添加", systemImage: "plus")
+                    Label("连接 Google 账号并同步", systemImage: "plus")
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(appState.isAuthorizing)
@@ -200,7 +200,7 @@ private struct AccountDetailWorkspace: View {
 
                 HStack(spacing: 8) {
                     Button {
-                        Task { await appState.syncAccount(row.id) }
+                        appState.startOneClickBrowserSync(for: row.id)
                     } label: {
                         Label("同步", systemImage: "arrow.clockwise")
                     }

@@ -24,7 +24,7 @@ struct GoogleAccountHubApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(after: .newItem) {
-                Button("浏览器登录添加 Google 账号") {
+                Button("连接 Google 账号并同步") {
                     appState.authorizeAccount()
                 }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
@@ -248,7 +248,7 @@ private struct MenuBarContentView: View {
         }
         Divider()
         Button("打开主窗口") { openMainWindow() }
-        Button("浏览器登录添加账号") {
+        Button("连接 Google 账号并同步") {
             openMainWindow()
             appState.authorizeAccount()
         }

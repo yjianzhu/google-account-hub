@@ -58,7 +58,7 @@ struct OverviewView: View {
                 Button {
                     appState.authorizeAccount()
                 } label: {
-                    Label("连接 Google 账号", systemImage: "plus")
+                    Label("连接 Google 账号并同步", systemImage: "plus")
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(appState.isAuthorizing)
@@ -108,7 +108,7 @@ struct OverviewView: View {
             VStack(spacing: 8) {
                 Text("连接你的第一个 Google 账号")
                     .font(.system(size: 24, weight: .bold, design: .rounded))
-                Text("点击下方按钮直接在浏览器中选号登录，自动同步 Drive 存储与账号状态。")
+                Text("选择一次账号即可读取 Drive 容量。安装 Chrome 扩展后，会同时检查订阅、家庭组、存储分项和付款地区。")
                     .font(.body)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -121,7 +121,7 @@ struct OverviewView: View {
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "globe")
-                        Text("使用浏览器登录 Google 账号")
+                        Text("连接 Google 账号并同步")
                             .fontWeight(.semibold)
                     }
                     .padding(.horizontal, 18)

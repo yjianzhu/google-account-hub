@@ -68,7 +68,7 @@ struct SelfTestMain {
             ("GooglePageTextParser extracts Google Families manager, members & invited", testPageParserFamilies),
             ("GooglePageTextParser extracts exact Google One Drive/Gmail/Photos bytes", testPageParserGoogleOneBreakdown),
             ("BrowserIngestionService rejects missing/unknown email & upserts idempotently", testBrowserIngestionAntiMixUpAndUpsert),
-            ("LocalIngestServer blocks web origins/CSRF & accepts Chrome extension auto-ingest", testLocalIngestServerSecurityAndIngest),
+            ("LocalIngestServer scopes page imports to a single account and job", testLocalIngestServerSecurityAndIngest),
         ]
 
         var passed = 0
@@ -233,7 +233,8 @@ struct SelfTestMain {
     }
 
     private static func testLoopbackServer() async throws {
-        let server = LoopbackOAuthServer()
+        let jobID = UUID()
+        let server = LoopbackOAuthServer(syncJobID: jobID)
         let callbackURL = try await server.start(port: 0, callbackPath: "/oauth/callback")
         try expect(callbackURL.host == "127.0.0.1", "must bind strictly to 127.0.0.1")
         let port = callbackURL.port ?? 0
@@ -248,7 +249,9 @@ struct SelfTestMain {
         try expect((faviconResp as? HTTPURLResponse)?.statusCode == 404, "/favicon.ico must return 404")
 
         let realCallback = URL(string: "\(callbackURL.absoluteString)?state=state-xyz&code=auth-code-999")!
-        let (_, okResp) = try await URLSession.shared.data(from: realCallback)
+        let (completion, okResp) = try await URLSession.shared.data(from: realCallback)
+        let page = String(decoding: completion, as: UTF8.self)
+        try expect(page.contains("/sync#" + jobID.uuidString) && !page.contains("auth-code-999"), "handoff stays in OAuth browser without forwarding code")
         try expect((okResp as? HTTPURLResponse)?.statusCode == 200, "valid callback must return 200")
 
         let result = try await waitTask.value
@@ -723,30 +726,53 @@ struct SelfTestMain {
         let (_, optResp) = try await URLSession.shared.data(for: optReq)
         try expect((optResp as? HTTPURLResponse)?.statusCode == 403, "OPTIONS preflight must be rejected")
 
-        // 4) Genuine chrome-extension:// Origin + active sync window ingests & returns autoCloseTab=true!
-        server.beginSyncWindow(accountID: alice.id, email: "alice@gmail.com", autoCloseTabs: true)
+        let id = UUID()
+        server.beginJob(id: id, accountID: alice.id, email: alice.email, sources: [.family, .country, .play, .subscriptions, .storage])
 
-        var ingestReq = URLRequest(url: URL(string: "\(base)/ingest")!)
-        ingestReq.httpMethod = "POST"
-        ingestReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        ingestReq.setValue(LocalIngestServer.requiredClientHeader, forHTTPHeaderField: "X-GAHub-Client")
-        ingestReq.setValue("chrome-extension://abcdefghijklmnopabcdefghijklmnop", forHTTPHeaderField: "Origin")
+        func post(_ path: String, job: UUID, _ body: [String: Any]) async throws -> (Int, [String: Any]) {
+            var request = URLRequest(url: URL(string: "\(base)/\(path)")!)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(LocalIngestServer.requiredClientHeader, forHTTPHeaderField: "X-GAHub-Client")
+            request.setValue(job.uuidString, forHTTPHeaderField: "X-GAHub-Job")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            let (data, response) = try await URLSession.shared.data(for: request)
+            return ((response as? HTTPURLResponse)?.statusCode ?? 0, try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:])
+        }
 
-        let bodyObj: [String: Any] = [
-            "pageURL": "https://families.google.com/families",
-            "pageType": "families",
-            "detectedEmail": "alice@gmail.com",
-            "rawText": "你的家庭组\nAlice\n家庭组管理员\nalice@gmail.com\nBob\n家庭成员\nbob@gmail.com",
-        ]
-        ingestReq.httpBody = try JSONSerialization.data(withJSONObject: bodyObj)
-
-        let (respData, okResp) = try await URLSession.shared.data(for: ingestReq)
-        try expect((okResp as? HTTPURLResponse)?.statusCode == 200, "extension ingest must return 200")
-        let json = try JSONSerialization.jsonObject(with: respData) as? [String: Any]
-        try expect(json?["ok"] as? Bool == true, "ingest ok=true")
-        try expect(json?["autoCloseTab"] as? Bool == true, "autoCloseTab=true during active sync window")
-        try expect(json?["familyMembersUpserted"] as? Int == 2, "2 family members persisted")
-
+        let (landing, landingResponse) = try await URLSession.shared.data(from: URL(string: base + "/sync")!)
+        try expect((landingResponse as? HTTPURLResponse)?.statusCode == 200 &&
+                   String(decoding: landing, as: UTF8.self).contains("id=\"status\""), "Chrome handoff can load without extension")
+        let unknown = try await post("claim", job: UUID(), [:])
+        try expect(unknown.0 == 404, "unknown job cannot open account pages")
+        let claim = try await post("claim", job: id, [:])
+        try expect((claim.1["pages"] as? [[String: String]])?.count == 5, "claim includes all requested sources")
+        let repeated = try await post("claim", job: id, [:])
+        try expect(repeated.0 == 409, "a second profile cannot claim this run")
+        let family: [String: Any] = ["source": "family", "status": "imported", "pageURL": "https://families.google.com/families",
+            "detectedEmail": alice.email, "blocks": ["Alice\n家庭组管理员\nalice@gmail.com", "Bob\n家庭成员\nbob@gmail.com"]]
+        let result = try await post("result", job: id, family)
+        try expect(result.1["close"] as? Bool == true, "captured family tab may close")
+        let replay = try await post("result", job: id, family)
+        try expect(replay.0 == 409, "duplicate ingest rejected")
+        let wrongAccount = try await post("result", job: id, ["source": "country", "status": "imported",
+            "detectedEmail": "bob@gmail.com", "pageURL": "https://payments.google.com/gp/w/home/settings", "blocks": ["国家/地区\n美国"]])
+        try expect(wrongAccount.0 == 409 && server.job(id)?.statuses[.country] == .identity, "identity mismatch must not write")
+        _ = try await post("result", job: id, ["source": "play", "status": "empty", "detectedEmail": alice.email,
+            "pageURL": "https://play.google.com/store/account/subscriptions"])
+        _ = try await post("result", job: id, ["source": "storage", "status": "retry"])
+        _ = try await post("result", job: id, ["source": "subscriptions", "status": "imported", "detectedEmail": alice.email,
+            "pageURL": "https://payments.google.com/gp/w/home/subscriptionsandservices",
+            "blocks": ["Google AI Pro", "YouTube Premium\nUSD 12.99 monthly"]])
+        try expect(server.job(id)?.statuses[.subscriptions] == .retry, "incomplete card cannot borrow next price")
+        try expect(server.job(id)?.statuses[.play] == .empty && server.job(id)?.statuses[.storage] == .retry,
+                   "confirmed empty is distinct from failed")
+        let retry = UUID()
+        server.beginJob(id: retry, accountID: alice.id, email: alice.email, sources: [.country])
+        let next = try await post("claim", job: retry, [:])
+        try expect((next.1["pages"] as? [[String: String]])?.map { $0["source"] } == ["country"], "retry only requested source")
+        let stale = try await post("result", job: id, family)
+        try expect(stale.0 == 404, "replaced job cannot write")
         let snap = try DashboardQueryService(db: db).fetchDashboardSnapshot()
         try expect(snap.familyDirectoryMembers.count == 2, "family directory persisted via LocalIngestServer")
     }

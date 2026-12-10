@@ -65,19 +65,15 @@ public final class BrowserIngestionService: Sendable {
             throw BrowserIngestionError.emptyPayload
         }
 
-        let targetAccount: AccountRecord = try resolveTargetAccount(
-            explicitAccountID: explicitTargetAccountID,
-            detectedEmail: payload.detectedEmail,
-            source: payload.source
-        )
-
         let now = payload.capturedAt
         var subsUpserted = 0
         var familyMembersUpserted = 0
         var updatedCountry = false
         var updatedBreakdown = false
 
-        try db.writer.write { db in
+        let targetAccount = try db.writer.write { db in
+            let targetAccount = try resolveTargetAccount(in: db, explicitAccountID: explicitTargetAccountID,
+                                                        detectedEmail: payload.detectedEmail, source: payload.source)
             // 1. Update payments_country / play_country on account if extracted
             var acc = targetAccount
             if let country = payload.paymentsCountry, !country.isEmpty {
@@ -94,31 +90,33 @@ public final class BrowserIngestionService: Sendable {
             }
 
             // 2. Idempotently upsert subscriptions (dedup by payer_account_id + lowercased product)
-            let existingSubs = try SubscriptionRecord
+            var existingSubs = try SubscriptionRecord
                 .filter(Column("payer_account_id") == acc.id)
                 .fetchAll(db)
             for candidate in payload.subscriptions {
                 let matchedExisting = existingSubs.first {
-                    $0.product.lowercased() == candidate.product.lowercased()
+                    $0.product.caseInsensitiveCompare(candidate.product) == .orderedSame
                 }
                 let record = SubscriptionRecord(
                     id: matchedExisting?.id ?? UUID().uuidString,
                     payerAccountID: acc.id,
                     product: candidate.product,
                     planName: candidate.planName.isEmpty ? (matchedExisting?.planName ?? "") : candidate.planName,
-                    channel: candidate.channel,
-                    billingCycle: candidate.billingCycle,
+                    channel: candidate.channel == "Google" ? matchedExisting?.channel ?? "Google" : candidate.channel,
+                    billingCycle: candidate.billingCycle == .other ? matchedExisting?.billingCycle ?? .other : candidate.billingCycle,
                     regularAmountMinor: candidate.regularAmountMinor,
                     promoAmountMinor: candidate.promoAmountMinor ?? matchedExisting?.promoAmountMinor,
                     promoEndsAt: candidate.promoEndsAt ?? matchedExisting?.promoEndsAt,
                     currency: candidate.currency,
                     renewalAt: candidate.renewalAt ?? matchedExisting?.renewalAt,
-                    status: candidate.status,
+                    status: candidate.status == "unknown" ? matchedExisting?.status ?? "unknown" : candidate.status,
                     source: payload.source,
                     notes: matchedExisting?.notes ?? "",
                     updatedAt: now
                 )
                 try record.save(db)
+                existingSubs.removeAll { $0.id == record.id }
+                existingSubs.append(record)
                 subsUpserted += 1
             }
 
@@ -136,8 +134,6 @@ public final class BrowserIngestionService: Sendable {
                    let matches = accountsByEmail[mgrEmail], matches.count == 1
                 {
                     managerAccountID = matches[0].id
-                } else if managerCandidate == nil {
-                    managerAccountID = acc.id
                 } else {
                     managerAccountID = nil
                 }
@@ -222,7 +218,16 @@ public final class BrowserIngestionService: Sendable {
             }
 
             // 4. Upsert exact Google One storage breakdown (Drive / Gmail / Photos)
-            if let breakdown = payload.storageBreakdown {
+            if let observed = payload.storageBreakdown {
+                let previousJSON = try MetricLatestRecord
+                    .filter(Column("account_id") == acc.id && Column("metric_key") == MetricKey.googleOneStorageBreakdown)
+                    .fetchOne(db)?.lastOkValueJSON
+                let previous = try previousJSON.map { try JSONDecoder().decode(GoogleOneStorageBreakdown.self, from: Data($0.utf8)) }
+                let breakdown = GoogleOneStorageBreakdown(totalLimitBytes: observed.totalLimitBytes ?? previous?.totalLimitBytes,
+                    totalUsedBytes: observed.totalUsedBytes ?? previous?.totalUsedBytes, driveBytes: observed.driveBytes ?? previous?.driveBytes,
+                    gmailBytes: observed.gmailBytes ?? previous?.gmailBytes, photosBytes: observed.photosBytes ?? previous?.photosBytes,
+                    otherBytes: observed.otherBytes ?? previous?.otherBytes,
+                    familyMembersUsage: observed.familyMembersUsage.isEmpty ? previous?.familyMembersUsage ?? [] : observed.familyMembersUsage)
                 let json = String(data: try JSONEncoder().encode(breakdown), encoding: .utf8) ?? "{}"
                 let latest = MetricLatestRecord(
                     accountID: acc.id,
@@ -271,6 +276,7 @@ public final class BrowserIngestionService: Sendable {
                 createdAt: now
             )
             try log.insert(db)
+            return targetAccount
         }
 
         let result = BrowserIngestionResult(
@@ -296,34 +302,36 @@ public final class BrowserIngestionService: Sendable {
     }
 
     private func resolveTargetAccount(
-        explicitAccountID: String?,
+        in db: Database, explicitAccountID: String?,
         detectedEmail: String?,
         source: String
     ) throws -> AccountRecord {
-        try db.writer.read { db in
-            if let explicitAccountID {
-                if let acc = try AccountRecord.fetchOne(db, key: explicitAccountID) {
-                    return acc
-                }
+        if let explicitAccountID {
+            guard let acc = try AccountRecord.fetchOne(db, key: explicitAccountID) else {
+                throw BrowserIngestionError.unmatchedAccount(email: detectedEmail ?? "")
             }
-
-            guard let rawEmail = detectedEmail?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-                  !rawEmail.isEmpty
-            else {
-                throw BrowserIngestionError.missingAccountIdentity
+            if source == "browser_ext" && (acc.isDemo || acc.email.lowercased() != detectedEmail?.lowercased()) {
+                throw BrowserIngestionError.unmatchedAccount(email: detectedEmail ?? "")
             }
-
-            let matches = try AccountRecord
-                .filter(sql: "LOWER(email) = ? AND is_demo = 0", arguments: [rawEmail])
-                .fetchAll(db)
-
-            if matches.isEmpty {
-                throw BrowserIngestionError.unmatchedAccount(email: rawEmail)
-            }
-            if matches.count > 1 {
-                throw BrowserIngestionError.ambiguousAccount(email: rawEmail)
-            }
-            return matches[0]
+            return acc
         }
+
+        guard let rawEmail = detectedEmail?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !rawEmail.isEmpty
+        else {
+            throw BrowserIngestionError.missingAccountIdentity
+        }
+
+        let matches = try AccountRecord
+            .filter(sql: "LOWER(email) = ? AND is_demo = 0", arguments: [rawEmail])
+            .fetchAll(db)
+
+        if matches.isEmpty {
+            throw BrowserIngestionError.unmatchedAccount(email: rawEmail)
+        }
+        if matches.count > 1 {
+            throw BrowserIngestionError.ambiguousAccount(email: rawEmail)
+        }
+        return matches[0]
     }
 }

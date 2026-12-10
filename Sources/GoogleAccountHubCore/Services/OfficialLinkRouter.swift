@@ -6,6 +6,7 @@ public enum GooglePortal: String, CaseIterable, Sendable {
     case googleOneStorage
     case drive
     case payments
+    case paymentSettings
     case playSubscriptions
     case families
     case gcpConsole
@@ -16,6 +17,7 @@ public enum GooglePortal: String, CaseIterable, Sendable {
         case .googleOne: return "Google One"
         case .googleOneStorage: return "Google One 存储"
         case .drive: return "Google Drive"
+        case .paymentSettings: return "Google Payments 付款资料"
         case .payments: return "Google Payments 订阅"
         case .playSubscriptions: return "Google Play 订阅"
         case .families: return "Google Families"
@@ -29,6 +31,7 @@ public enum GooglePortal: String, CaseIterable, Sendable {
         case .googleOne: return "https://one.google.com/"
         case .googleOneStorage: return "https://one.google.com/storage"
         case .drive: return "https://drive.google.com/drive/my-drive"
+        case .paymentSettings: return "https://payments.google.com/gp/w/home/settings"
         case .payments: return "https://payments.google.com/gp/w/home/subscriptionsandservices"
         case .playSubscriptions: return "https://play.google.com/store/account/subscriptions"
         case .families: return "https://families.google.com/families"

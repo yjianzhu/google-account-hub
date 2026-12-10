@@ -1,8 +1,9 @@
 const PAGE_LABELS = {
-  google_one_storage: "Google One 存储",
-  payments_subscriptions: "订阅与付款地区",
-  families: "Google Families",
-  play_subscriptions: "Play 订阅",
+  storage: "Google One 存储",
+  subscriptions: "订阅与付款地区",
+  family: "Google Families",
+  play: "Play 订阅",
+  country: "付款地区",
   auto: "Google 页面",
 };
 
@@ -10,7 +11,7 @@ const hubPill = document.getElementById("hub-pill");
 const pageTypeEl = document.getElementById("page-type");
 const emailEl = document.getElementById("detected-email");
 const matchEl = document.getElementById("match-status");
-const autoToggle = document.getElementById("auto-sync-toggle");
+
 const syncBtn = document.getElementById("sync-btn");
 const statusMsg = document.getElementById("status-msg");
 
@@ -23,12 +24,6 @@ function setStatus(text, kind = "") {
 }
 
 async function init() {
-  const stored = await chrome.storage.local.get({ passiveAutoSync: true });
-  autoToggle.checked = Boolean(stored.passiveAutoSync);
-  autoToggle.addEventListener("change", () => {
-    chrome.storage.local.set({ passiveAutoSync: autoToggle.checked });
-  });
-
   const ping = await new Promise((resolve) => {
     chrome.runtime.sendMessage({ type: "GAHUB_PING" }, resolve);
   });
@@ -53,11 +48,11 @@ async function init() {
   } catch (_) {
     pageTypeEl.textContent = "非支持页面";
     emailEl.textContent = "—";
-    setStatus("打开 Google One / 订阅 / Payments / Families 页面即可自动同步（刚装完扩展请刷新当前页）。");
+    setStatus("请打开支持的官方页面，安装或更新扩展后请刷新页面。");
     return;
   }
 
-  pageTypeEl.textContent = PAGE_LABELS[extractedPage.pageType] || extractedPage.pageType;
+  pageTypeEl.textContent = PAGE_LABELS[extractedPage.source] || "非支持页面";
   emailEl.textContent = extractedPage.detectedEmail || "未识别";
 
   if (!extractedPage.detectedEmail) {
@@ -68,8 +63,8 @@ async function init() {
 
   if (knownEmails.has(extractedPage.detectedEmail.toLowerCase())) {
     matchEl.textContent = "已匹配";
-    syncBtn.disabled = false;
-    setStatus("就绪：开启自动同步时无需手动点击，也可点下方立即同步。");
+    syncBtn.disabled = extractedPage.status !== "imported";
+    setStatus(syncBtn.disabled ? "此页没有可确认的导入条目。" : "可以导入当前页面。");
   } else {
     matchEl.textContent = "未在 App 中登录";
     setStatus(`请先在 macOS App 中连接 ${extractedPage.detectedEmail}。`, "err");

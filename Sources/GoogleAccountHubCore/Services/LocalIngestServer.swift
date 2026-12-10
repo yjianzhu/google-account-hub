@@ -3,19 +3,6 @@ import GRDB
 import Network
 import os
 
-public struct ActiveSyncWindow: Codable, Sendable, Equatable {
-    public let accountID: String
-    public let expectedEmail: String
-    public let autoCloseTabs: Bool
-    public let startedAt: Date
-    public let expiresAt: Date
-    public var completedPages: [String]
-
-    public var isActive: Bool {
-        Date() < expiresAt
-    }
-}
-
 public struct LocalIngestEvent: Sendable, Equatable {
     public let pageType: IngestPageType
     public let result: BrowserIngestionResult
@@ -24,24 +11,26 @@ public struct LocalIngestEvent: Sendable, Equatable {
 /// Zero-registration localhost-only ingest receiver (`127.0.0.1:47821`) for the Chrome MV3 companion extension.
 /// Security guarantees:
 /// - Bound strictly to IPv4 `127.0.0.1`
-/// - Requires custom header `X-GAHub-Client: chrome-mv3-extension`
+/// - Requires custom header `X-GAHub-Client: chrome-mv3-jobs-v1`
 /// - Rejects all `OPTIONS` CORS preflights and any `Origin` that does not start with `chrome-extension://`
 ///   (blocks arbitrary websites from calling localhost via CSRF)
 /// - Never exposes any OAuth tokens or secrets.
 public final class LocalIngestServer: Sendable {
     public static let defaultPort: UInt16 = 47821
-    public static let requiredClientHeader = "chrome-mv3-extension"
+    public static let requiredClientHeader = "chrome-mv3-jobs-v1"
 
     private struct State: Sendable {
         var listener: NWListener?
         var activePort: UInt16 = 0
-        var activeSync: ActiveSyncWindow?
+
         var lastExtensionHeartbeatAt: Date?
         var onIngested: (@Sendable (LocalIngestEvent) -> Void)?
         var onExtensionHeartbeat: (@Sendable () -> Void)?
         var onError: (@Sendable (String) -> Void)?
     }
 
+    // Accessed only on the receiver queue, including validation and database writes.
+    private let jobs = OSAllocatedUnfairLock(initialState: [UUID: BrowserSyncJob]())
     private let db: DatabaseManager
     private let ingestionService: BrowserIngestionService
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -60,13 +49,6 @@ public final class LocalIngestServer: Sendable {
         state.withLock { $0.lastExtensionHeartbeatAt }
     }
 
-    public var currentSyncWindow: ActiveSyncWindow? {
-        state.withLock { s in
-            guard let win = s.activeSync, win.isActive else { return nil }
-            return win
-        }
-    }
-
     public func setCallbacks(
         onIngested: (@Sendable (LocalIngestEvent) -> Void)?,
         onExtensionHeartbeat: (@Sendable () -> Void)? = nil,
@@ -79,23 +61,26 @@ public final class LocalIngestServer: Sendable {
         }
     }
 
-    /// Starts a timed auto-sync window so the Chrome extension knows to auto-extract and auto-close
-    /// the temporary Google One / Subscriptions / Families tabs just opened by the App.
-    public func beginSyncWindow(accountID: String, email: String, autoCloseTabs: Bool = true, durationSeconds: TimeInterval = 75) {
-        let now = Date()
-        let window = ActiveSyncWindow(
-            accountID: accountID,
-            expectedEmail: email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-            autoCloseTabs: autoCloseTabs,
-            startedAt: now,
-            expiresAt: now.addingTimeInterval(durationSeconds),
-            completedPages: []
-        )
-        state.withLock { $0.activeSync = window }
+    public func beginJob(id: UUID, accountID: String, email: String, sources: [BrowserSyncSource]) {
+        queue.sync {
+            jobs.withLock { jobs in
+                jobs = jobs.filter { $0.value.accountID != accountID }
+                jobs[id] = BrowserSyncJob(id: id, accountID: accountID, email: email.lowercased(),
+                    deadline: Date().addingTimeInterval(20),
+                    statuses: Dictionary(uniqueKeysWithValues: sources.map { ($0, .pending) }))
+            }
+        }
     }
 
-    public func endSyncWindow() {
-        state.withLock { $0.activeSync = nil }
+    public func job(_ id: UUID) -> BrowserSyncJob? {
+        jobs.withLock { jobs in
+            jobs[id]?.expireIfNeeded()
+            return jobs[id]
+        }
+    }
+
+    public func cancelJob(_ id: UUID) {
+        queue.sync { jobs.withLock { $0[id] = nil } }
     }
 
     public func start(port: UInt16 = defaultPort) async throws -> UInt16 {
@@ -201,7 +186,7 @@ public final class LocalIngestServer: Sendable {
                 let currentBodyCount = acc.count - bodyStart
 
                 if currentBodyCount >= contentLength || isComplete || acc.count > 2_000_000 {
-                    let bodyData = acc[bodyStart..<min(acc.count, bodyStart + contentLength)]
+                    let bodyData = acc[bodyStart..<min(acc.count, bodyStart + min(currentBodyCount, contentLength))]
                     self.routeRequest(headerData: Data(headerData), bodyData: Data(bodyData), on: connection)
                     return
                 }
@@ -246,6 +231,16 @@ public final class LocalIngestServer: Sendable {
             }
         }
 
+        if method == "GET", path == "/sync" {
+            let html = """
+            <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="referrer" content="no-referrer">
+            <title>Google Account Hub</title><main><h1>Google Account Hub</h1>
+            <p id="status">请在装有 Google Account Hub 扩展的 Chrome 中继续。Drive 容量会在 App 中独立同步。</p></main></html>
+            """
+            send(status: "200 OK", body: Data(html.utf8), type: "text/html; charset=utf-8", on: connection)
+            return
+        }
+
         // Strict CSRF & Origin firewall:
         // 1) Reject all browser CORS preflights so web pages cannot probe or bypass custom header requirement
         if method == "OPTIONS" {
@@ -277,10 +272,31 @@ public final class LocalIngestServer: Sendable {
         switch (method, path) {
         case ("GET", "/ping"):
             handlePing(on: connection)
-        case ("GET", "/sync-state"):
-            handleSyncState(on: connection)
-        case ("POST", "/ingest"):
-            handleIngest(bodyData: bodyData, on: connection)
+        case ("POST", "/claim"), ("POST", "/result"):
+            guard let key = headers["x-gahub-job"].flatMap(UUID.init(uuidString:)),
+                  var job = job(key) else {
+                sendJSON(status: "404 Not Found", payload: ["ok": false], on: connection)
+                return
+            }
+            if path == "/claim" {
+                let pending = BrowserSyncSource.allCases.filter { job.statuses[$0] == .pending }
+                guard !job.claimed, !pending.isEmpty else {
+                    sendJSON(status: "409 Conflict", payload: ["ok": false], on: connection)
+                    return
+                }
+                job.claimed = true
+                job.deadline = Date().addingTimeInterval(120)
+                jobs.withLock { [job] in $0[key] = job }
+                let pages = pending.compactMap { source -> [String: String]? in
+                    guard let url = source.url(email: job.email) else { return nil }
+                    return ["source": source.rawValue, "url": url.absoluteString]
+                }
+                sendJSON(status: "200 OK", payload: ["ok": true, "email": job.email, "pages": pages], on: connection)
+            } else {
+                handleResult(bodyData, job: job, on: connection)
+            }
+        case ("POST", "/manual"):
+            handleManual(bodyData, on: connection)
         default:
             sendJSON(status: "404 Not Found", payload: ["ok": false, "error": "Endpoint not found"], on: connection)
         }
@@ -295,108 +311,108 @@ public final class LocalIngestServer: Sendable {
                 .filter { !$0.isEmpty }
         }) ?? []
 
-        let syncWin = currentSyncWindow
-        var payload: [String: Any] = [
-            "ok": true,
-            "version": "0.2.1",
-            "knownEmails": emails,
-            "syncActive": syncWin != nil,
-        ]
-        if let syncWin {
-            payload["expectedEmail"] = syncWin.expectedEmail
-            payload["autoCloseTabs"] = syncWin.autoCloseTabs
-        }
-        sendJSON(status: "200 OK", payload: payload, on: connection)
+        sendJSON(status: "200 OK", payload: ["ok": true, "knownEmails": emails], on: connection)
     }
 
-    private func handleSyncState(on connection: NWConnection) {
-        if let win = currentSyncWindow {
-            sendJSON(status: "200 OK", payload: [
-                "ok": true,
-                "active": true,
-                "expectedEmail": win.expectedEmail,
-                "autoCloseTabs": win.autoCloseTabs,
-                "completedPages": win.completedPages,
-            ], on: connection)
-        } else {
-            sendJSON(status: "200 OK", payload: [
-                "ok": true,
-                "active": false,
-            ], on: connection)
-        }
-    }
-
-    private struct IngestBody: Decodable {
-        let pageURL: String?
-        let pageType: String?
+    private struct Capture: Decodable {
+        let source: BrowserSyncSource?
+        let pageURL: URL?
         let detectedEmail: String?
-        let rawText: String?
-        let paymentsCountry: String?
-        let playCountry: String?
+        let blocks: [String]?
+        let status: BrowserSyncStatus?
     }
 
-    private func handleIngest(bodyData: Data, on connection: NWConnection) {
-        do {
-            let body = try JSONDecoder().decode(IngestBody.self, from: bodyData)
-            let pageType = body.pageType.flatMap(IngestPageType.init(rawValue:)) ?? .auto
-            var parsed = GooglePageTextParser.parse(
-                rawText: body.rawText ?? "",
-                pageTypeHint: pageType,
-                pageURL: body.pageURL,
-                detectedEmail: body.detectedEmail,
-                source: "browser_ext"
-            )
-            if let pc = body.paymentsCountry, !pc.isEmpty { parsed.paymentsCountry = pc }
-            if let plc = body.playCountry, !plc.isEmpty { parsed.playCountry = plc }
-
-            let result = try ingestionService.ingest(
-                parsed,
-                explicitTargetAccountID: nil,
-                postDistributedNotification: false
-            )
-
-            let resolvedPageType = parsed.pageType
-            let shouldAutoClose = state.withLock { s -> Bool in
-                guard var win = s.activeSync, win.isActive else { return false }
-                if win.expectedEmail == result.matchedEmail.lowercased() {
-                    let key = resolvedPageType.rawValue
-                    if !win.completedPages.contains(key) {
-                        win.completedPages.append(key)
-                    }
-                    s.activeSync = win
-                    return win.autoCloseTabs
+    /// Each block is one visible product card, member row, or labeled field from this source.
+    private func parse(_ capture: Capture, source: BrowserSyncSource, email: String) throws -> BrowserPageSnapshotPayload {
+        guard let url = capture.pageURL, source.accepts(url),
+              let blocks = capture.blocks, !blocks.isEmpty else { throw BrowserIngestionError.emptyPayload }
+        var payload = BrowserPageSnapshotPayload(pageType: source.pageType, source: "browser_ext",
+                                                 pageURL: url.absoluteString, detectedEmail: email)
+        for block in blocks {
+            let part = GooglePageTextParser.parse(rawText: block, pageTypeHint: source.pageType, detectedEmail: email)
+            switch source {
+            case .subscriptions, .play:
+                guard let item = GooglePageTextParser.subscriptionCard(block, pageType: source.pageType) else {
+                    throw BrowserIngestionError.emptyPayload
                 }
-                return false
+                payload.subscriptions.append(item)
+            case .family:
+                guard part.familyMembers.count == 1 else { throw BrowserIngestionError.emptyPayload }
+                payload.familyMembers += part.familyMembers
+            case .storage:
+                guard let data = part.storageBreakdown,
+                      data.driveBytes != nil || data.gmailBytes != nil || data.photosBytes != nil
+                else { throw BrowserIngestionError.emptyPayload }
+                payload.storageBreakdown = data
+            case .country:
+                guard let country = part.paymentsCountry else { throw BrowserIngestionError.emptyPayload }
+                payload.paymentsCountry = country
             }
+        }
+        return payload
+    }
 
-            let onIngested = state.withLock { $0.onIngested }
-            onIngested?(LocalIngestEvent(pageType: resolvedPageType, result: result))
+    private func handleResult(_ data: Data, job: BrowserSyncJob, on connection: NWConnection) {
+        guard job.claimed, let capture = try? JSONDecoder().decode(Capture.self, from: data),
+              let source = capture.source, let status = capture.status,
+              job.statuses[source] == .pending else {
+            sendJSON(status: "409 Conflict", payload: ["ok": false], on: connection)
+            return
+        }
+        var outcome = status
+        switch status {
+        case .imported, .empty:
+            guard let email = capture.detectedEmail?.lowercased(), email == job.email,
+                  let url = capture.pageURL, source.accepts(url) else {
+                jobs.withLock { $0[job.id]?.statuses[source] = .identity }
+                sendJSON(status: "409 Conflict", payload: ["ok": false], on: connection)
+                return
+            }
+            if status == .imported {
+                do {
+                    let payload = try parse(capture, source: source, email: email)
+                    let result = try ingestionService.ingest(payload, explicitTargetAccountID: job.accountID,
+                                                              postDistributedNotification: false)
+                    notifyImported(result, type: source.pageType)
+                } catch { outcome = .retry }
+            } else if ![.subscriptions, .play, .family].contains(source) {
+                outcome = .retry
+            }
+        case .retry, .verification, .identity: break
+        default: outcome = .retry
+        }
+        jobs.withLock { [outcome] in $0[job.id]?.statuses[source] = outcome }
+        sendJSON(status: "200 OK", payload: ["ok": true, "close": outcome.successful], on: connection)
+    }
 
-            sendJSON(status: "200 OK", payload: [
-                "ok": true,
-                "summary": result.summaryText,
-                "matchedEmail": result.matchedEmail,
-                "autoCloseTab": shouldAutoClose,
-                "subscriptionsUpserted": result.subscriptionsUpserted,
-                "familyMembersUpserted": result.familyMembersUpserted,
-                "updatedStorageBreakdown": result.updatedStorageBreakdown,
-            ], on: connection)
+    private func notifyImported(_ result: BrowserIngestionResult, type: IngestPageType) {
+        let callback = state.withLock { $0.onIngested }
+        callback?(LocalIngestEvent(pageType: type, result: result))
+    }
+
+    private func handleManual(_ data: Data, on connection: NWConnection) {
+        do {
+            let capture = try JSONDecoder().decode(Capture.self, from: data)
+            guard let source = capture.source, let email = capture.detectedEmail, !email.isEmpty
+            else { throw BrowserIngestionError.missingAccountIdentity }
+            let payload = try parse(capture, source: source, email: email)
+            let result = try ingestionService.ingest(payload, postDistributedNotification: false)
+            notifyImported(result, type: source.pageType)
+            sendJSON(status: "200 OK", payload: ["ok": true, "summary": result.summaryText], on: connection)
         } catch {
-            let onError = state.withLock { $0.onError }
-            onError?(error.localizedDescription)
-            sendJSON(status: "400 Bad Request", payload: [
-                "ok": false,
-                "error": error.localizedDescription,
-                "autoCloseTab": false,
-            ], on: connection)
+            sendJSON(status: "400 Bad Request", payload: ["ok": false, "error": error.localizedDescription], on: connection)
         }
     }
 
     private func sendJSON(status: String, payload: [String: Any], on connection: NWConnection) {
         let bodyData = (try? JSONSerialization.data(withJSONObject: payload, options: [])) ?? Data("{}".utf8)
+        send(status: status, body: bodyData, type: "application/json; charset=utf-8", on: connection)
+    }
+
+    private func send(status: String, body bodyData: Data, type: String, on connection: NWConnection) {
         let header = """
         HTTP/1.1 \(status)\r
-        Content-Type: application/json; charset=utf-8\r
+        Content-Type: \(type)\r
         Content-Length: \(bodyData.count)\r
         Cache-Control: no-store\r
         Connection: close\r
@@ -416,7 +432,7 @@ public final class LocalIngestServer: Sendable {
             let lower = line.lowercased()
             if lower.hasPrefix("content-length:") {
                 let val = line.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)
-                return Int(val) ?? 0
+                return max(0, Int(val) ?? 0)
             }
         }
         return 0

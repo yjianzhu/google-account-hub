@@ -1,122 +1,63 @@
-const HUB_BASE = "http://127.0.0.1:47821";
-const CLIENT_HEADER = "chrome-mv3-extension";
+const hub = "http://127.0.0.1:47821";
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function hubFetch(path, options = {}) {
-  const headers = Object.assign(
-    { "X-GAHub-Client": CLIENT_HEADER },
-    options.headers || {}
-  );
-  const res = await fetch(`${HUB_BASE}${path}`, { ...options, headers });
-  const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
-  return data;
+async function request(path, body, job) {
+  const headers = { "X-GAHub-Client": "chrome-mv3-jobs-v1" };
+  if (job) headers["X-GAHub-Job"] = job;
+  if (body) headers["Content-Type"] = "application/json";
+  const response = await fetch(hub + path, { method: body ? "POST" : "GET", headers, body: JSON.stringify(body) });
+  return { ...(await response.json()), httpStatus: response.status };
 }
 
-async function isPassiveAutoSyncEnabled() {
-  const stored = await chrome.storage.local.get({ passiveAutoSync: true });
-  return Boolean(stored.passiveAutoSync);
-}
-
-function flashBadge(tabId, text, color) {
-  if (!tabId) return;
-  chrome.action.setBadgeText({ tabId, text }).catch(() => {});
-  chrome.action.setBadgeBackgroundColor({ tabId, color }).catch(() => {});
-  setTimeout(() => {
-    chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
-  }, 4500);
-}
-
-// Announce presence to the local macOS app on extension load / browser startup
-async function sendHeartbeat() {
+async function runPage(job, email, page, windowId) {
+  let tab;
+  let result = { status: "retry" };
+  let lastSnapshot;
   try {
-    await hubFetch("/ping");
-  } catch (_) {
-    // macOS app may not be running right now — silent ignore
+    tab = await chrome.tabs.create({ windowId, url: page.url, active: false });
+    // The worker addresses only tabs it created for this claim.
+    for (let attempt = 0; attempt < 24; attempt++) {
+      await delay(900);
+      const data = await chrome.tabs.sendMessage(tab.id, { type: "GAHUB_EXTRACT_PAGE" }).catch(() => null);
+      if (!data || data.source !== page.source) continue;
+      result = data;
+      if (data.detectedEmail && data.detectedEmail !== email) {
+        result = { status: "identity" };
+        break;
+      }
+      if (data.status === "verification") break;
+      // Wait for two matching reads so a partially rendered card does not finish a task.
+      const signature = JSON.stringify(data);
+      if (["imported", "empty"].includes(data.status) && signature === lastSnapshot) break;
+      lastSnapshot = signature;
+      if (["imported", "empty"].includes(data.status)) result = { status: "retry" };
+    }
+  } catch (_) { /* A closed tab becomes a retryable source. */ }
+  const reply = await request("/result", { ...result, source: page.source }, job);
+  if (reply.close && tab) {
+    const current = await chrome.tabs.get(tab.id).catch(() => null);
+    if (current?.url === result.pageURL && !current.pendingUrl) await chrome.tabs.remove(tab.id);
   }
 }
 
-chrome.runtime.onInstalled.addListener(() => { sendHeartbeat(); });
-chrome.runtime.onStartup.addListener(() => { sendHeartbeat(); });
-
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (!message) return false;
-
-  if (message.type === "GAHUB_PING") {
-    hubFetch("/ping")
-      .then((data) => sendResponse(data))
-      .catch(() => sendResponse({ ok: false, error: "未检测到正在运行的 Google Account Hub，请先打开 macOS App。" }));
-    return true;
+async function dispatch(job, sender) {
+  if (!sender.tab || new URL(sender.url).origin !== hub || new URL(sender.url).pathname !== "/sync") {
+    return { ok: false };
   }
+  // The OAuth callback may arrive just before the native token exchange finishes.
+  const reply = await request("/claim", {}, job);
+  if (!reply.ok) return reply;
+  await Promise.allSettled(reply.pages.map(page => runPage(job, reply.email, page, sender.tab.windowId)));
+  return { ok: true };
+}
 
-  if (message.type === "GAHUB_SYNC_STATE") {
-    hubFetch("/sync-state")
-      .then((data) => sendResponse(data))
-      .catch(() => sendResponse({ ok: false, active: false }));
-    return true;
-  }
-
-  if (message.type === "GAHUB_MANUAL_INGEST") {
-    hubFetch("/ingest", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(message.payload),
-    })
-      .then((data) => {
-        if (data && data.ok && message.tabId) {
-          flashBadge(message.tabId, "✓", "#34C759");
-        }
-        sendResponse(data);
-      })
-      .catch(() => sendResponse({ ok: false, error: "无法连接本地 Google Account Hub，请确认 App 正在运行。" }));
-    return true;
-  }
-
-  if (message.type === "GAHUB_AUTO_INGEST") {
-    (async () => {
-      try {
-        const syncState = await hubFetch("/sync-state");
-        const isExplicitSyncWindow = Boolean(syncState && syncState.ok && syncState.active);
-        const passiveEnabled = await isPassiveAutoSyncEnabled();
-
-        if (!isExplicitSyncWindow && !passiveEnabled) {
-          sendResponse({ ok: false, skipped: true });
-          return;
-        }
-
-        const payload = message.payload || {};
-        if (!payload.detectedEmail) {
-          sendResponse({ ok: false, skipped: true });
-          return;
-        }
-
-        // During an explicit sync window, only ingest tabs matching the expected target email
-        if (isExplicitSyncWindow && syncState.expectedEmail &&
-            syncState.expectedEmail.toLowerCase() !== payload.detectedEmail.toLowerCase()) {
-          sendResponse({ ok: false, skipped: true });
-          return;
-        }
-
-        const result = await hubFetch("/ingest", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-
-        const tabId = sender && sender.tab ? sender.tab.id : null;
-        if (result && result.ok) {
-          flashBadge(tabId, "✓", "#34C759");
-          if (result.autoCloseTab && tabId) {
-            setTimeout(() => {
-              chrome.tabs.remove(tabId).catch(() => {});
-            }, 650);
-          }
-        }
-        sendResponse(result);
-      } catch (_) {
-        sendResponse({ ok: false, skipped: true });
-      }
-    })();
-    return true;
-  }
-
-  return false;
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  let operation;
+  if (message.type === "GAHUB_JOB") operation = dispatch(message.job, sender);
+  else if (message.type === "GAHUB_PING") operation = request("/ping");
+  else if (message.type === "GAHUB_MANUAL_INGEST" && sender.url === chrome.runtime.getURL("popup.html")) {
+    operation = request("/manual", message.payload);
+  } else return false;
+  operation.then(respond, () => respond({ ok: false, error: "无法连接本地 App，请确认 Google Account Hub 正在运行。" }));
+  return true;
 });

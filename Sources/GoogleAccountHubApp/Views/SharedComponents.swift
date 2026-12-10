@@ -385,7 +385,7 @@ struct OfficialPortalMenu: View {
         case .googleOne: return "1.circle"
         case .googleOneStorage: return "externaldrive.badge.checkmark"
         case .drive: return "externaldrive"
-        case .payments: return "creditcard"
+        case .payments, .paymentSettings: return "creditcard"
         case .playSubscriptions: return "bag"
         case .families: return "person.3"
         case .gcpConsole: return "cloud"
@@ -429,39 +429,44 @@ struct BrowserSyncFloatingPill: View {
     @Environment(AppState.self) private var appState
 
     var body: some View {
-        if let name = appState.browserSyncAccountName {
-            let done = appState.browserSyncCompletedPages
-            HStack(spacing: 12) {
-                ProgressView()
-                    .controlSize(.small)
-                Text("正在同步 \(name)：")
-                    .font(.callout.weight(.semibold))
-                statusChip("订阅", ok: done.contains(IngestPageType.paymentsSubscriptions.rawValue) || done.contains(IngestPageType.auto.rawValue))
-                statusChip("家庭组", ok: done.contains(IngestPageType.families.rawValue))
-                statusChip("存储分项", ok: done.contains(IngestPageType.googleOneStorage.rawValue))
-                Button("完成") {
-                    appState.finishBrowserSyncWindow()
+        if let id = appState.visibleReportAccountID, let report = appState.syncReports[id] {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(appState.snapshot.accountRows.first { $0.id == id }?.account.email ?? "账号同步")
+                        .font(.callout.weight(.semibold))
+                    Spacer()
+                    if report.pending { ProgressView().controlSize(.small) }
+                    Button { appState.visibleReportAccountID = nil } label: {
+                        Image(systemName: "xmark")
+                    }.buttonStyle(.plain).accessibilityLabel("收起同步结果")
                 }
-                .controlSize(.small)
-                .buttonStyle(.bordered)
+                if let drive = report.drive { statusRow("Drive 容量", drive) }
+                ForEach(BrowserSyncSource.allCases, id: \.self) { source in
+                    if let status = report.pages[source] { statusRow(source.title, status) }
+                }
+                if !report.pending && report.needsRetry {
+                    HStack {
+                        Button("重试未完成项") { appState.startOneClickBrowserSync(for: id) }
+                        if report.pages.values.contains(.extensionRequired) {
+                            Button("查看扩展设置") { appState.showingSettingsSheet = true }
+                        }
+                    }.controlSize(.small)
+                }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.green.opacity(0.35), lineWidth: 1))
-            .shadow(color: .black.opacity(0.14), radius: 14, x: 0, y: 6)
+            .padding(14)
+            .frame(maxWidth: 370)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .shadow(radius: 5)
         }
     }
 
-    private func statusChip(_ title: String, ok: Bool) -> some View {
-        HStack(spacing: 3) {
-            Image(systemName: ok ? "checkmark.circle.fill" : "circle.dotted")
-                .font(.caption2)
-                .foregroundStyle(ok ? .green : .secondary)
+    private func statusRow(_ title: String, _ status: BrowserSyncStatus) -> some View {
+        HStack {
             Text(title)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(ok ? .primary : .secondary)
-        }
+            Spacer()
+            Text(status == .empty ? (title == "家庭组" ? "未加入家庭组" : "无订阅") : status.label)
+                .foregroundStyle(status.successful ? Color.green : Color.secondary)
+        }.font(.caption)
     }
 }
 
