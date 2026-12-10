@@ -169,7 +169,11 @@ private struct MainRootView: View {
                 }
                 .padding(14)
             }
-            .frame(width: 540, height: 430)
+            .frame(width: 560, height: 520)
+        }
+        .sheet(isPresented: $state.showingSmartImportSheet) {
+            SmartImportSheet(initialAccountID: appState.smartImportAccountID)
+                .environment(appState)
         }
     }
 

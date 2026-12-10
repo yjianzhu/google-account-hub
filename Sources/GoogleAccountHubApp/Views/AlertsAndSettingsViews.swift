@@ -72,9 +72,36 @@ struct SettingsView: View {
     @State private var manualClientID = ""
     @State private var manualClientSecret = ""
     @State private var showManualEntry = false
+    @State private var extensionIDInput = ""
 
     var body: some View {
         Form {
+            Section("浏览器伴生扩展（订阅 / 家庭组一键同步）") {
+                LabeledContent("Native Messaging 桥接") {
+                    StatusBadge(status: appState.chromeBridgeRegistered ? .ok : .notConfigured)
+                }
+                Text("在 Chrome / Arc / Edge 打开 chrome://extensions → 开启开发者模式 → 加载已解压扩展程序（选择 browser-extension 目录），复制 32 位扩展 ID 填到下方注册即可。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    TextField("粘贴 Chrome 扩展 ID（32 位字母）", text: $extensionIDInput)
+                    Button("注册本地桥接") {
+                        appState.registerChromeNativeBridge(extensionID: extensionIDInput)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(extensionIDInput.trimmingCharacters(in: .whitespacesAndNewlines).count < 16)
+                }
+                HStack(spacing: 10) {
+                    Button("在 Finder 中打开扩展目录…") {
+                        appState.revealExtensionFolderInFinder()
+                    }
+                    Button("使用免扩展剪贴板采集…") {
+                        appState.showingSettingsSheet = false
+                        appState.openSmartImport()
+                    }
+                }
+            }
+
             Section("Google OAuth 登录配置") {
                 LabeledContent("状态") {
                     StatusBadge(status: appState.oauthClientConfigured ? .ok : .notConfigured)

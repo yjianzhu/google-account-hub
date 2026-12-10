@@ -62,7 +62,14 @@ struct SubscriptionsView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .navigationTitle("订阅")
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    appState.openSmartImport()
+                } label: {
+                    Label("从页面采集", systemImage: "arrow.down.doc")
+                }
+                .disabled(appState.snapshot.accountRows.isEmpty)
+
                 Button {
                     editingSubscription = nil
                     showingEditor = true

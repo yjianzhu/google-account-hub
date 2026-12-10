@@ -34,6 +34,13 @@ struct StorageView: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
+                    appState.openSmartImport(for: selectedRow?.id)
+                } label: {
+                    Label("采集精确分项", systemImage: "arrow.down.doc")
+                }
+                .disabled(appState.snapshot.accountRows.isEmpty)
+
+                Button {
                     showingNewPoolSheet = true
                 } label: {
                     Label("新建共享池", systemImage: "plus.rectangle.on.folder")
@@ -191,16 +198,32 @@ struct StorageView: View {
             if let row = selectedRow, let quota = row.driveQuota {
                 HubCard {
                     VStack(alignment: .leading, spacing: 14) {
-                        Text("\(row.account.displayName) · 占比分析")
-                            .font(.headline)
+                        HStack {
+                            Text("\(row.account.displayName) · 占比分析")
+                                .font(.headline)
+                            Spacer()
+                            if row.googleOneBreakdown != nil {
+                                Text("精确分项")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.green.opacity(0.14), in: Capsule())
+                                    .foregroundStyle(.green)
+                            }
+                        }
                         HStack {
                             Spacer()
-                            StorageDonutView(quota: quota, diameter: 150)
+                            StorageDonutView(quota: quota, breakdown: row.googleOneBreakdown, diameter: 150)
                             Spacer()
                         }
                         VStack(spacing: 8) {
-                            breakdownRow(color: .blue, label: "Google Drive", bytes: quota.usageInDriveBytes)
-                            breakdownRow(color: .indigo, label: "Gmail / 相册（推算）", bytes: quota.otherServicesBytes)
+                            breakdownRow(color: .blue, label: "Google Drive", bytes: row.googleOneBreakdown?.driveBytes ?? quota.usageInDriveBytes)
+                            if let bd = row.googleOneBreakdown, (bd.gmailBytes != nil || bd.photosBytes != nil) {
+                                breakdownRow(color: .red, label: "Gmail", bytes: bd.gmailBytes)
+                                breakdownRow(color: .green, label: "Google 相册", bytes: bd.photosBytes)
+                            } else {
+                                breakdownRow(color: .indigo, label: "Gmail / 相册（推算）", bytes: quota.otherServicesBytes)
+                            }
                             breakdownRow(color: .orange, label: "回收站", bytes: quota.usageInDriveTrashBytes)
                         }
                     }

@@ -506,11 +506,20 @@ struct AccountInspectorView: View {
                     .disabled(row.account.isDemo || !row.account.isVerified || appState.syncingAccountIDs.contains(row.id))
 
                     Button {
+                        appState.openSmartImport(for: row.id)
+                    } label: {
+                        Label("采集订阅/家庭", systemImage: "arrow.down.doc")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(row.account.isDemo)
+
+                    Button {
                         appState.selectedAccountID = row.id
                         appState.selectedSection = .accounts
                     } label: {
-                        Label("编辑档案", systemImage: "slider.horizontal.3")
-                            .frame(maxWidth: .infinity)
+                        Label("编辑", systemImage: "slider.horizontal.3")
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -524,10 +533,15 @@ struct AccountInspectorView: View {
                         Text("存储构成")
                             .font(.subheadline.weight(.semibold))
                         HStack(spacing: 16) {
-                            StorageDonutView(quota: quota, diameter: 112)
+                            StorageDonutView(quota: quota, breakdown: row.googleOneBreakdown, diameter: 112)
                             VStack(alignment: .leading, spacing: 7) {
-                                legendItem(color: .blue, label: "Drive", value: quota.usageInDriveBytes.map(ByteFormatter.formatGoogleOne) ?? "—")
-                                legendItem(color: .indigo, label: "Gmail / 相册", value: quota.otherServicesBytes.map(ByteFormatter.formatGoogleOne) ?? "—")
+                                legendItem(color: .blue, label: "Drive", value: (row.googleOneBreakdown?.driveBytes ?? quota.usageInDriveBytes).map(ByteFormatter.formatGoogleOne) ?? "—")
+                                if let bd = row.googleOneBreakdown, (bd.gmailBytes != nil || bd.photosBytes != nil) {
+                                    legendItem(color: .red, label: "Gmail", value: bd.gmailBytes.map(ByteFormatter.formatGoogleOne) ?? "—")
+                                    legendItem(color: .green, label: "Google 相册", value: bd.photosBytes.map(ByteFormatter.formatGoogleOne) ?? "—")
+                                } else {
+                                    legendItem(color: .indigo, label: "Gmail / 相册", value: quota.otherServicesBytes.map(ByteFormatter.formatGoogleOne) ?? "—")
+                                }
                                 legendItem(color: .orange, label: "回收站", value: quota.usageInDriveTrashBytes.map(ByteFormatter.formatGoogleOne) ?? "—")
                             }
                         }

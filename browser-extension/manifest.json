@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "name": "Google Account Hub Bridge",
+  "version": "0.2.0",
+  "description": "用户手动触发：从已登录的 Google One / Payments / Families 页面提取可见订阅、家庭组与存储分项并发送至本地 macOS Google Account Hub（零 Cookie、零后台静默抓取）。",
+  "permissions": [
+    "activeTab",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "https://one.google.com/*",
+    "https://payments.google.com/*",
+    "https://families.google.com/*",
+    "https://myaccount.google.com/*",
+    "https://play.google.com/store/account/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://one.google.com/*",
+        "https://payments.google.com/*",
+        "https://families.google.com/*",
+        "https://myaccount.google.com/*",
+        "https://play.google.com/store/account/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "同步当前页到 Google Account Hub",
+    "default_popup": "popup.html"
+  }
+}

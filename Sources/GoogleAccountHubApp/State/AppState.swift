@@ -57,13 +57,17 @@ final class AppState {
     let queryService: DashboardQueryService
     let alertEngine: AlertEngine
     let exportService: ExportService
+    let ingestionService: BrowserIngestionService
 
     var selectedSection: SidebarSection = .overview
     var selectedAccountID: String?
     var isInspectorPresented: Bool = false
     var showingSettingsSheet: Bool = false
+    var showingSmartImportSheet: Bool = false
+    var smartImportAccountID: String?
     var snapshot: DashboardSnapshot
     var storageHistory: [StorageHistoryPoint] = []
+    var chromeBridgeRegistered: Bool = false
 
     var oauthClientConfigured: Bool = false
     var configuredClientIDPreview: String?
@@ -88,6 +92,7 @@ final class AppState {
             let query = DashboardQueryService(db: db)
             let alerts = AlertEngine(db: db, enableSystemNotifications: true)
             let exporter = ExportService(db: db)
+            let ingestion = BrowserIngestionService(db: db)
 
             self.db = db
             self.vault = vault
@@ -97,12 +102,15 @@ final class AppState {
             self.queryService = query
             self.alertEngine = alerts
             self.exportService = exporter
+            self.ingestionService = ingestion
             self.snapshot = (try? query.fetchDashboardSnapshot()) ?? .empty
 
             // Silently bootstrap Desktop OAuth client from bundled Resources or workspace `local/`
             // so the user can click "Browser Login" directly with zero manual JSON import.
             bootstrapOAuthClientConfigIfNeeded()
             refreshOAuthConfigStatus()
+            refreshChromeBridgeStatus()
+            observeExternalIngestionNotifications()
 
             if selectedAccountID == nil {
                 selectedAccountID = snapshot.accountRows.first?.id
@@ -664,6 +672,126 @@ final class AppState {
     func revealDatabaseInFinder() {
         if let path = db.databasePath {
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        }
+    }
+
+    // MARK: - V0.2 Browser Ingestion & Chrome Native Messaging Bridge
+
+    func openSmartImport(for accountID: String? = nil) {
+        smartImportAccountID = accountID ?? selectedAccountID ?? snapshot.accountRows.first?.id
+        showingSmartImportSheet = true
+    }
+
+    func commitBrowserIngestion(_ payload: BrowserPageSnapshotPayload, targetAccountID: String) {
+        do {
+            let result = try ingestionService.ingest(
+                payload,
+                explicitTargetAccountID: targetAccountID,
+                postDistributedNotification: false
+            )
+            Task {
+                _ = try? await alertEngine.evaluateAllRules()
+                reloadSnapshot()
+            }
+            showToast(result.summaryText)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func observeExternalIngestionNotifications() {
+        DistributedNotificationCenter.default().addObserver(
+            forName: .googleAccountHubDataDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let summary = notification.userInfo?["summary"] as? String
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                _ = try? await self.alertEngine.evaluateAllRules()
+                self.reloadSnapshot()
+                self.showToast(summary ?? "已从浏览器扩展同步最新数据")
+            }
+        }
+    }
+
+    func refreshChromeBridgeStatus() {
+        let hostName = "com.local.googleaccounthub.bridge.json"
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let paths = [
+            "Library/Application Support/Google/Chrome/NativeMessagingHosts/\(hostName)",
+            "Library/Application Support/Arc/User Data/NativeMessagingHosts/\(hostName)",
+            "Library/Application Support/BraveSoftware/Brave-Browser/NativeMessagingHosts/\(hostName)",
+            "Library/Application Support/Microsoft Edge/NativeMessagingHosts/\(hostName)",
+        ]
+        chromeBridgeRegistered = paths.contains { FileManager.default.fileExists(atPath: home.appendingPathComponent($0).path) }
+    }
+
+    func registerChromeNativeBridge(extensionID: String) {
+        let trimmed = extensionID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 16 else {
+            errorMessage = "请输入有效的 Chrome 扩展 ID（32 位字母，可在 chrome://extensions 页面复制）。"
+            return
+        }
+        guard let execURL = Bundle.main.executableURL else {
+            errorMessage = "无法定位当前应用路径。"
+            return
+        }
+        let bridgeURL = execURL.deletingLastPathComponent().appendingPathComponent("gahub-bridge")
+        guard FileManager.default.isExecutableFile(atPath: bridgeURL.path) else {
+            errorMessage = "未找到伴生桥接程序 gahub-bridge，请重新运行 ./scripts/bundle_app.sh 打包。"
+            return
+        }
+
+        let hostName = "com.local.googleaccounthub.bridge"
+        let manifest: [String: Any] = [
+            "name": hostName,
+            "description": "Google Account Hub Native Messaging Bridge",
+            "path": bridgeURL.path,
+            "type": "stdio",
+            "allowed_origins": ["chrome-extension://\(trimmed)/"],
+        ]
+
+        do {
+            let jsonData = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            let browserRoots = [
+                "Library/Application Support/Google/Chrome",
+                "Library/Application Support/Arc/User Data",
+                "Library/Application Support/BraveSoftware/Brave-Browser",
+                "Library/Application Support/Microsoft Edge",
+            ]
+            var written = 0
+            for root in browserRoots {
+                let rootURL = home.appendingPathComponent(root, isDirectory: true)
+                if FileManager.default.fileExists(atPath: rootURL.path) {
+                    let hostsDir = rootURL.appendingPathComponent("NativeMessagingHosts", isDirectory: true)
+                    try FileManager.default.createDirectory(at: hostsDir, withIntermediateDirectories: true)
+                    try jsonData.write(to: hostsDir.appendingPathComponent("\(hostName).json"), options: .atomic)
+                    written += 1
+                }
+            }
+            if written == 0 {
+                let defaultDir = home.appendingPathComponent("Library/Application Support/Google/Chrome/NativeMessagingHosts", isDirectory: true)
+                try FileManager.default.createDirectory(at: defaultDir, withIntermediateDirectories: true)
+                try jsonData.write(to: defaultDir.appendingPathComponent("\(hostName).json"), options: .atomic)
+            }
+            refreshChromeBridgeStatus()
+            showToast("已注册浏览器 Native Messaging 桥接，刷新 Google 页面即可一键同步。")
+        } catch {
+            errorMessage = "注册浏览器桥接失败：\(error.localizedDescription)"
+        }
+    }
+
+    func revealExtensionFolderInFinder() {
+        let candidates = [
+            URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("browser-extension"),
+            URL(fileURLWithPath: "/Users/yjianzhu/Desktop/vibe_coding/google_hub/browser-extension"),
+        ]
+        if let dir = candidates.first(where: { FileManager.default.fileExists(atPath: $0.path) }) {
+            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: dir.path)
+        } else {
+            errorMessage = "未找到 browser-extension 目录。"
         }
     }
 }

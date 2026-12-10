@@ -207,7 +207,14 @@ struct FamilyView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .navigationTitle("家庭组")
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    appState.openSmartImport()
+                } label: {
+                    Label("从 Families 页面采集", systemImage: "arrow.down.doc")
+                }
+                .disabled(appState.snapshot.accountRows.isEmpty)
+
                 Button { showingNewFamilySheet = true } label: {
                     Label("新建家庭组", systemImage: "plus")
                 }
@@ -228,13 +235,22 @@ struct FamilyView: View {
     }
 
     private func familyCard(_ group: FamilyGroupRecord) -> some View {
-        let members = appState.snapshot.familyMembers.filter { $0.familyID == group.id }
+        let dirMembers = appState.snapshot.familyDirectoryMembers.filter { $0.familyID == group.id }
+        let linkedMembers = appState.snapshot.familyMembers.filter { $0.familyID == group.id }
+        let dirLinkedAccountIDs = Set(dirMembers.compactMap(\.linkedAccountID))
+        let extraManualMembers = linkedMembers.filter { !dirLinkedAccountIDs.contains($0.accountID) }
         let manager = group.managerAccountID.flatMap { accountLookup[$0] }
         return HubCard {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Label(group.label, systemImage: "person.3.fill")
                         .font(.headline)
+                    Text("\(dirMembers.count + extraManualMembers.count) 人")
+                        .font(.caption.monospacedDigit())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                        .foregroundStyle(.secondary)
                     Spacer()
                     if let email = manager?.email, !email.isEmpty {
                         Button("打开 Families") {
@@ -252,10 +268,48 @@ struct FamilyView: View {
                     .buttonStyle(.borderless)
                 }
 
-                if members.isEmpty {
-                    Text("暂无成员").font(.caption).foregroundStyle(.secondary)
+                if dirMembers.isEmpty && extraManualMembers.isEmpty {
+                    Text("暂无成员，可点击右上角「从 Families 页面采集」或手工添加。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 } else {
-                    ForEach(members, id: \.accountID) { m in
+                    ForEach(dirMembers) { dm in
+                        let linkedAcc = dm.linkedAccountID.flatMap { accountLookup[$0] }
+                        HStack(spacing: 10) {
+                            AccountAvatar(
+                                name: dm.memberName.isEmpty ? dm.memberEmail : dm.memberName,
+                                seed: dm.memberEmail,
+                                verified: linkedAcc?.isVerified ?? false,
+                                size: 28
+                            )
+                            VStack(alignment: .leading, spacing: 1) {
+                                HStack(spacing: 6) {
+                                    Text(dm.memberName.isEmpty ? dm.memberEmail : dm.memberName)
+                                        .font(.subheadline.weight(.medium))
+                                    if linkedAcc != nil {
+                                        Text("已关联 Hub")
+                                            .font(.caption2.weight(.medium))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(Color.blue.opacity(0.12), in: Capsule())
+                                            .foregroundStyle(.blue)
+                                    }
+                                }
+                                Text(dm.memberEmail)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(dm.role == "manager" ? "管理员" : (dm.role == "invited" ? "已邀请" : "成员"))
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background((dm.role == "invited" ? Color.orange : Color.accentColor).opacity(0.14), in: Capsule())
+                                .foregroundStyle(dm.role == "invited" ? .orange : .accentColor)
+                        }
+                    }
+
+                    ForEach(extraManualMembers, id: \.accountID) { m in
                         let acc = accountLookup[m.accountID]
                         HStack(spacing: 10) {
                             AccountAvatar(

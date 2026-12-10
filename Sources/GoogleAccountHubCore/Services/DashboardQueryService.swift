@@ -32,6 +32,7 @@ public struct AccountDashboardRow: Sendable, Equatable, Identifiable {
     public let account: AccountRecord
     public let baseConnection: ConnectionRecord?
     public let driveQuota: DriveStorageQuota?
+    public let googleOneBreakdown: GoogleOneStorageBreakdown?
     public let driveSyncStatus: MetricStatus
     public let driveSource: String?
     public let driveLastOkAt: Date?
@@ -103,9 +104,11 @@ public struct DashboardSnapshot: Sendable, Equatable {
     public let subscriptions: [SubscriptionRecord]
     public let familyGroups: [FamilyGroupRecord]
     public let familyMembers: [FamilyMemberRecord]
+    public let familyDirectoryMembers: [FamilyDirectoryMemberRecord]
     public let gcpCredits: [GCPCreditRecord]
     public let alerts: [AlertEventRecord]
     public let recentSyncRuns: [SyncRunRecord]
+    public let recentIngestLogs: [IngestLogRecord]
 
     public static let empty = DashboardSnapshot(
         summary: OverviewSummary(
@@ -129,9 +132,11 @@ public struct DashboardSnapshot: Sendable, Equatable {
         subscriptions: [],
         familyGroups: [],
         familyMembers: [],
+        familyDirectoryMembers: [],
         gcpCredits: [],
         alerts: [],
-        recentSyncRuns: []
+        recentSyncRuns: [],
+        recentIngestLogs: []
     )
 }
 
@@ -152,9 +157,11 @@ public final class DashboardQueryService: Sendable {
             let entitlements = try EntitlementRecord.fetchAll(db)
             let familyGroups = try FamilyGroupRecord.order(Column("label").asc).fetchAll(db)
             let familyMembers = try FamilyMemberRecord.fetchAll(db)
+            let familyDirectoryMembers = try FamilyDirectoryMemberRecord.order(Column("role").asc, Column("member_email").asc).fetchAll(db)
             let gcpCredits = try GCPCreditRecord.order(Column("expires_at").asc).fetchAll(db)
             let alerts = try AlertEventRecord.order(Column("created_at").desc).limit(100).fetchAll(db)
             let syncRuns = try SyncRunRecord.order(Column("started_at").desc).limit(50).fetchAll(db)
+            let ingestLogs = try IngestLogRecord.order(Column("created_at").desc).limit(30).fetchAll(db)
 
             let accountMap = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0) })
             let poolMap = Dictionary(uniqueKeysWithValues: resourcePools.map { ($0.id, $0) })
@@ -169,6 +176,12 @@ public final class DashboardQueryService: Sendable {
             let driveQuotaMetricByAccount: [String: MetricLatestRecord] = Dictionary(
                 uniqueKeysWithValues: metrics
                     .filter { $0.metricKey == MetricKey.driveStorageQuota }
+                    .map { ($0.accountID, $0) }
+            )
+
+            let googleOneBreakdownByAccount: [String: MetricLatestRecord] = Dictionary(
+                uniqueKeysWithValues: metrics
+                    .filter { $0.metricKey == MetricKey.googleOneStorageBreakdown }
                     .map { ($0.accountID, $0) }
             )
 
@@ -192,6 +205,10 @@ public final class DashboardQueryService: Sendable {
                     .flatMap { $0.data(using: .utf8) }
                     .flatMap { try? JSONDecoder().decode(DriveStorageQuota.self, from: $0) }
 
+                let parsedBreakdown: GoogleOneStorageBreakdown? = googleOneBreakdownByAccount[account.id]?.lastOkValueJSON
+                    .flatMap { $0.data(using: .utf8) }
+                    .flatMap { try? JSONDecoder().decode(GoogleOneStorageBreakdown.self, from: $0) }
+
                 let storageEnt = storageEntitlementByAccount[account.id]
                 let pool = storageEnt?.poolID.flatMap { poolMap[$0] }
                 let famMember = familyMemberByAccount[account.id]
@@ -201,6 +218,7 @@ public final class DashboardQueryService: Sendable {
                     account: account,
                     baseConnection: conn,
                     driveQuota: parsedQuota,
+                    googleOneBreakdown: parsedBreakdown,
                     driveSyncStatus: quotaMetric?.lastSyncStatus ?? (conn?.status ?? .notConfigured),
                     driveSource: quotaMetric?.lastOkSource,
                     driveLastOkAt: quotaMetric?.lastOkAt ?? conn?.lastOkAt,
@@ -324,9 +342,11 @@ public final class DashboardQueryService: Sendable {
                 subscriptions: subscriptions,
                 familyGroups: familyGroups,
                 familyMembers: familyMembers,
+                familyDirectoryMembers: familyDirectoryMembers,
                 gcpCredits: gcpCredits,
                 alerts: alerts,
-                recentSyncRuns: syncRuns
+                recentSyncRuns: syncRuns,
+                recentIngestLogs: ingestLogs
             )
         }
     }

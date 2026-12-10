@@ -309,6 +309,34 @@ public final class DatabaseManager: Sendable {
             )
         }
 
+        migrator.registerMigration("v2_v02_browser_ingestion") { db in
+            try db.create(table: "family_directory_members") { t in
+                t.primaryKey("id", .text)
+                t.column("family_id", .text).notNull().references("family_groups", onDelete: .cascade)
+                t.column("linked_account_id", .text).references("accounts", onDelete: .setNull)
+                t.column("member_email", .text).notNull()
+                t.column("member_name", .text).notNull().defaults(to: "")
+                t.column("role", .text).notNull().defaults(to: "member")
+                t.column("status", .text).notNull().defaults(to: "active")
+                t.column("storage_used_bytes", .integer)
+                t.column("source", .text).notNull().defaults(to: "manual")
+                t.column("updated_at", .datetime).notNull()
+                t.uniqueKey(["family_id", "member_email"])
+            }
+
+            try db.create(table: "ingest_logs") { t in
+                t.primaryKey("id", .text)
+                t.column("account_id", .text).references("accounts", onDelete: .setNull)
+                t.column("page_type", .text).notNull()
+                t.column("source", .text).notNull()
+                t.column("matched_email", .text).notNull()
+                t.column("items_imported", .integer).notNull().defaults(to: 0)
+                t.column("status", .text).notNull()
+                t.column("error_code", .text)
+                t.column("created_at", .datetime).notNull()
+            }
+        }
+
         try migrator.migrate(writer)
     }
 }

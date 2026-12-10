@@ -291,6 +291,7 @@ struct CompactStorageBar: View {
 
 struct StorageDonutView: View {
     let quota: DriveStorageQuota
+    var breakdown: GoogleOneStorageBreakdown? = nil
     var diameter: CGFloat = 148
 
     private struct Slice: Identifiable {
@@ -301,13 +302,24 @@ struct StorageDonutView: View {
     }
 
     private var slices: [Slice] {
-        let drive = max(0, quota.usageInDriveBytes ?? 0)
-        let other = max(0, quota.otherServicesBytes ?? 0)
-        let used = max(0, quota.usageBytes ?? (drive + other))
-        let free = max(0, (quota.limitBytes ?? used) - used)
         var list: [Slice] = []
-        if drive > 0 { list.append(Slice(id: "drive", label: "Drive", bytes: drive, color: .blue)) }
-        if other > 0 { list.append(Slice(id: "other", label: "Gmail/相册", bytes: other, color: .indigo)) }
+        let used: Int64
+        if let bd = breakdown, (bd.gmailBytes != nil || bd.photosBytes != nil) {
+            let d = max(0, bd.driveBytes ?? quota.usageInDriveBytes ?? 0)
+            let g = max(0, bd.gmailBytes ?? 0)
+            let p = max(0, bd.photosBytes ?? 0)
+            if d > 0 { list.append(Slice(id: "drive", label: "Drive", bytes: d, color: .blue)) }
+            if g > 0 { list.append(Slice(id: "gmail", label: "Gmail", bytes: g, color: .red)) }
+            if p > 0 { list.append(Slice(id: "photos", label: "Google 相册", bytes: p, color: .green)) }
+            used = max(quota.usageBytes ?? 0, d + g + p)
+        } else {
+            let drive = max(0, quota.usageInDriveBytes ?? 0)
+            let other = max(0, quota.otherServicesBytes ?? 0)
+            if drive > 0 { list.append(Slice(id: "drive", label: "Drive", bytes: drive, color: .blue)) }
+            if other > 0 { list.append(Slice(id: "other", label: "Gmail/相册", bytes: other, color: .indigo)) }
+            used = max(0, quota.usageBytes ?? (drive + other))
+        }
+        let free = max(0, (quota.limitBytes ?? used) - used)
         if free > 0 { list.append(Slice(id: "free", label: "剩余可用", bytes: free, color: Color.primary.opacity(0.08))) }
         if list.isEmpty {
             list.append(Slice(id: "empty", label: "空闲", bytes: 1, color: Color.primary.opacity(0.08)))
@@ -371,8 +383,10 @@ struct OfficialPortalMenu: View {
         switch portal {
         case .account: return "person.crop.circle"
         case .googleOne: return "1.circle"
+        case .googleOneStorage: return "externaldrive.badge.checkmark"
         case .drive: return "externaldrive"
         case .payments: return "creditcard"
+        case .playSubscriptions: return "bag"
         case .families: return "person.3"
         case .gcpConsole: return "cloud"
         }

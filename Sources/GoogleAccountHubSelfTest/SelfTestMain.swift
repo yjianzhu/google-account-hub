@@ -64,6 +64,10 @@ struct SelfTestMain {
             ("AlertEngine triggers rules & enforces 24h cooldown deduplication", testAlertEngineCooldown),
             ("ExportService sanitized JSON & CSV exclude all OAuth secrets", testSanitizedExportZeroSecrets),
             ("DemoFixtures load & clear leaves real accounts untouched", testDemoFixturesIsolation),
+            ("GooglePageTextParser extracts bilingual subscriptions, region & renewal dates", testPageParserSubscriptionsAndRegion),
+            ("GooglePageTextParser extracts Google Families manager, members & invited", testPageParserFamilies),
+            ("GooglePageTextParser extracts exact Google One Drive/Gmail/Photos bytes", testPageParserGoogleOneBreakdown),
+            ("BrowserIngestionService rejects missing/unknown email & upserts idempotently", testBrowserIngestionAntiMixUpAndUpsert),
         ]
 
         var passed = 0
@@ -540,6 +544,152 @@ struct SelfTestMain {
         let afterClear = try DashboardQueryService(db: db).fetchDashboardSnapshot()
         try expect(afterClear.accountRows.count == 1, "only real account remains after clearing demo")
         try expect(afterClear.accountRows.first?.id == realAcc.id, "real account intact")
+    }
+
+    // MARK: - V0.2 Page Parser & Browser Ingestion Tests
+
+    private static func testPageParserSubscriptionsAndRegion() throws {
+        let sample = """
+        Google 账号：Alice (alice@gmail.com)
+        付款资料
+        国家/地区
+        美国
+        订阅和服务
+        Google AI Ultra
+        30 TB 家庭方案
+        US$249.99 / 每月
+        下次扣款日期：2026年12月28日
+        YouTube Premium
+        个人方案
+        ¥1,280 每月
+        Dec 18, 2026
+        """
+        let parsed = GooglePageTextParser.parse(rawText: sample, pageTypeHint: .paymentsSubscriptions, source: "clipboard_parse")
+        try expect(parsed.detectedEmail == "alice@gmail.com", "extracted header email")
+        try expect(parsed.paymentsCountry == "美国", "extracted payments country")
+        try expect(parsed.subscriptions.count == 2, "parsed 2 subscriptions, got \(parsed.subscriptions.count)")
+
+        let ultra = try expectUnwrap(parsed.subscriptions.first(where: { $0.product == "Google AI Ultra" }), "ultra parsed")
+        try expect(ultra.currency == "USD", "USD currency")
+        try expect(ultra.regularAmountMinor == 24_999, "249.99 USD in minor units")
+        try expect(ultra.billingCycle == .monthly, "monthly cycle")
+        try expect(ultra.renewalAt != nil, "renewal date parsed")
+
+        let yt = try expectUnwrap(parsed.subscriptions.first(where: { $0.product == "YouTube Premium" }), "yt parsed")
+        try expect(yt.currency == "JPY", "JPY currency")
+        try expect(yt.regularAmountMinor == 1_280, "1280 JPY minor units")
+    }
+
+    private static func testPageParserFamilies() throws {
+        let sample = """
+        你的家庭组
+        Alice Zhang
+        家庭组管理员
+        alice@gmail.com
+        Bob Li
+        家庭成员
+        bob@gmail.com
+        Mom
+        已发送邀请
+        mom@gmail.com
+        """
+        let parsed = GooglePageTextParser.parse(rawText: sample, pageTypeHint: .families, source: "browser_ext")
+        try expect(parsed.familyMembers.count == 3, "parsed 3 family members")
+        let mgr = parsed.familyMembers.first(where: { $0.email == "alice@gmail.com" })
+        let mem = parsed.familyMembers.first(where: { $0.email == "bob@gmail.com" })
+        let inv = parsed.familyMembers.first(where: { $0.email == "mom@gmail.com" })
+        try expect(mgr?.role == "manager", "manager role")
+        try expect(mem?.role == "member", "member role")
+        try expect(inv?.role == "invited" && inv?.status == "invited", "invited status")
+    }
+
+    private static func testPageParserGoogleOneBreakdown() throws {
+        let sample = """
+        存储空间详情
+        已用 28.09 GB（共 20 TB）
+        Google 云端硬盘
+        473 MB
+        Gmail
+        12.50 GB
+        Google 相册
+        15.12 GB
+        """
+        let parsed = GooglePageTextParser.parse(rawText: sample, pageTypeHint: .googleOneStorage, source: "browser_ext")
+        let bd = try expectUnwrap(parsed.storageBreakdown, "storage breakdown parsed")
+        try expect(bd.totalLimitBytes == 20 * 1_099_511_627_776, "20 TB limit parsed")
+        try expect(bd.driveBytes != nil && bd.driveBytes! > 400_000_000, "drive bytes parsed")
+        try expect(bd.gmailBytes != nil && bd.gmailBytes! > 12_000_000_000, "gmail bytes parsed")
+        try expect(bd.photosBytes != nil && bd.photosBytes! > 15_000_000_000, "photos bytes parsed")
+    }
+
+    private static func testBrowserIngestionAntiMixUpAndUpsert() throws {
+        let db = try DatabaseManager.openInMemory()
+        let manual = ManualEntryService(db: db)
+        let ingest = BrowserIngestionService(db: db)
+
+        let alice = try manual.createManualAccount(alias: "Alice", email: "alice@gmail.com")
+        let bob = try manual.createManualAccount(alias: "Bob", email: "bob@gmail.com")
+
+        // 1) Missing email MUST be rejected for automated browser extension ingest
+        let missingIdentityPayload = BrowserPageSnapshotPayload(
+            pageType: .paymentsSubscriptions,
+            source: "browser_ext",
+            detectedEmail: nil,
+            paymentsCountry: "美国"
+        )
+        try expectThrows(BrowserIngestionError.self, "missing email must fail") {
+            _ = try ingest.ingest(missingIdentityPayload, explicitTargetAccountID: nil, postDistributedNotification: false)
+        }
+
+        // 2) Unknown email MUST be rejected (anti-mix-up)
+        let unknownPayload = BrowserPageSnapshotPayload(
+            pageType: .paymentsSubscriptions,
+            source: "browser_ext",
+            detectedEmail: "stranger@gmail.com",
+            paymentsCountry: "日本"
+        )
+        try expectThrows(BrowserIngestionError.self, "unknown email must fail") {
+            _ = try ingest.ingest(unknownPayload, explicitTargetAccountID: nil, postDistributedNotification: false)
+        }
+
+        // 3) Valid email upserts subscription, country, family directory (linking Bob & keeping external Mom!) & breakdown
+        let validPayload = BrowserPageSnapshotPayload(
+            pageType: .auto,
+            source: "browser_ext",
+            detectedEmail: "ALICE@GMAIL.COM",
+            paymentsCountry: "美国",
+            subscriptions: [
+                ParsedSubscriptionCandidate(product: "Google AI Ultra", planName: "30 TB", billingCycle: .monthly, regularAmountMinor: 24_999, currency: "USD"),
+            ],
+            familyGroupLabel: "Alice 家庭组",
+            familyMembers: [
+                ParsedFamilyMemberCandidate(name: "Alice", email: "alice@gmail.com", role: "manager"),
+                ParsedFamilyMemberCandidate(name: "Bob", email: "bob@gmail.com", role: "member"),
+                ParsedFamilyMemberCandidate(name: "Mom", email: "mom@gmail.com", role: "member"),
+            ],
+            storageBreakdown: GoogleOneStorageBreakdown(driveBytes: 500_000_000, gmailBytes: 12_000_000_000, photosBytes: 15_000_000_000)
+        )
+
+        let res1 = try ingest.ingest(validPayload, explicitTargetAccountID: nil, postDistributedNotification: false)
+        try expect(res1.accountID == alice.id, "matched alice case-insensitively")
+        try expect(res1.subscriptionsUpserted == 1, "1 sub upserted")
+        try expect(res1.familyMembersUpserted == 3, "3 family members upserted")
+        try expect(res1.updatedStorageBreakdown == true, "breakdown stored")
+
+        // 4) Re-ingesting the same page is idempotent (still 1 subscription, still 3 directory members)
+        _ = try ingest.ingest(validPayload, explicitTargetAccountID: nil, postDistributedNotification: false)
+
+        let snap = try DashboardQueryService(db: db).fetchDashboardSnapshot()
+        try expect(snap.subscriptions.count == 1, "idempotent subscription upsert (no duplicates)")
+        try expect(snap.familyDirectoryMembers.count == 3, "3 family directory members incl. external Mom")
+        let bobDir = snap.familyDirectoryMembers.first(where: { $0.memberEmail == "bob@gmail.com" })
+        let momDir = snap.familyDirectoryMembers.first(where: { $0.memberEmail == "mom@gmail.com" })
+        try expect(bobDir?.linkedAccountID == bob.id, "Bob auto-linked to Hub account")
+        try expect(momDir?.linkedAccountID == nil, "External Mom preserved without polluting accounts table")
+        try expect(snap.accountRows.count == 2, "accounts table still has only Alice & Bob")
+        let aliceRow = snap.accountRows.first(where: { $0.id == alice.id })
+        try expect(aliceRow?.account.paymentsCountry == "美国", "paymentsCountry updated")
+        try expect(aliceRow?.googleOneBreakdown?.gmailBytes == 12_000_000_000, "exact gmail breakdown exposed")
     }
 
     private static func expectUnwrap<T>(_ value: T?, _ message: String) throws -> T {

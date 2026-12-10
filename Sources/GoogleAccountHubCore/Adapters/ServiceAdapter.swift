@@ -8,6 +8,7 @@ public enum MetricKey {
     public static let driveStorageOtherBytes = "drive.storage.other_services_bytes"
     public static let driveStorageTrashBytes = "drive.storage.trash_bytes"
     public static let driveStorageUsagePercent = "drive.storage.usage_percent"
+    public static let googleOneStorageBreakdown = "google_one.storage.breakdown"
     public static let agyQuotaStatus = "agy.quota.status"
 }
 

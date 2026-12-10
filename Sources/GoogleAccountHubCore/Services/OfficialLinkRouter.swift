@@ -3,8 +3,10 @@ import Foundation
 public enum GooglePortal: String, CaseIterable, Sendable {
     case account
     case googleOne
+    case googleOneStorage
     case drive
     case payments
+    case playSubscriptions
     case families
     case gcpConsole
 
@@ -12,8 +14,10 @@ public enum GooglePortal: String, CaseIterable, Sendable {
         switch self {
         case .account: return "Google Account"
         case .googleOne: return "Google One"
+        case .googleOneStorage: return "Google One 存储"
         case .drive: return "Google Drive"
-        case .payments: return "Google Payments"
+        case .payments: return "Google Payments 订阅"
+        case .playSubscriptions: return "Google Play 订阅"
         case .families: return "Google Families"
         case .gcpConsole: return "GCP Console"
         }
@@ -21,10 +25,12 @@ public enum GooglePortal: String, CaseIterable, Sendable {
 
     public var baseURLString: String {
         switch self {
-        case .account: return "https://myaccount.google.com/"
+        case .account: return "https://myaccount.google.com/payments-and-subscriptions"
         case .googleOne: return "https://one.google.com/"
+        case .googleOneStorage: return "https://one.google.com/storage"
         case .drive: return "https://drive.google.com/drive/my-drive"
-        case .payments: return "https://payments.google.com/"
+        case .payments: return "https://payments.google.com/gp/w/home/subscriptionsandservices"
+        case .playSubscriptions: return "https://play.google.com/store/account/subscriptions"
         case .families: return "https://families.google.com/families"
         case .gcpConsole: return "https://console.cloud.google.com/"
         }
@@ -37,6 +43,7 @@ public enum OfficialLinkRouter {
         "one.google.com",
         "drive.google.com",
         "payments.google.com",
+        "play.google.com",
         "families.google.com",
         "console.cloud.google.com",
     ]

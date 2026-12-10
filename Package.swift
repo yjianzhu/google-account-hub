@@ -16,6 +16,10 @@ let package = Package(
             targets: ["GoogleAccountHubApp"]
         ),
         .executable(
+            name: "gahub-bridge",
+            targets: ["GoogleAccountHubBridge"]
+        ),
+        .executable(
             name: "gahub-phase0",
             targets: ["GoogleAccountHubCLI"]
         ),
@@ -45,6 +49,17 @@ let package = Package(
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
             path: "Sources/GoogleAccountHubApp",
+            swiftSettings: [
+                .enableUpcomingFeature("ExistentialAny"),
+            ]
+        ),
+        .executableTarget(
+            name: "GoogleAccountHubBridge",
+            dependencies: [
+                "GoogleAccountHubCore",
+                .product(name: "GRDB", package: "GRDB.swift"),
+            ],
+            path: "Sources/GoogleAccountHubBridge",
             swiftSettings: [
                 .enableUpcomingFeature("ExistentialAny"),
             ]

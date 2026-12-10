@@ -11,13 +11,13 @@ fi
 
 cd "$ROOT_DIR"
 
-echo "==> Building GoogleAccountHub ($CONFIG)..."
+echo "==> Building GoogleAccountHub & gahub-bridge ($CONFIG)..."
 swift build -c "$CONFIG" --product GoogleAccountHub
+swift build -c "$CONFIG" --product gahub-bridge
 
-BIN_PATH="$ROOT_DIR/.build/$CONFIG/GoogleAccountHub"
-if [[ ! -f "$BIN_PATH" ]]; then
-  BIN_PATH="$(swift build -c "$CONFIG" --show-bin-path)/GoogleAccountHub"
-fi
+BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
+BIN_PATH="$BIN_DIR/GoogleAccountHub"
+BRIDGE_PATH="$BIN_DIR/gahub-bridge"
 
 APP_DIR="$ROOT_DIR/build/GoogleAccountHub.app"
 CONTENTS_DIR="$APP_DIR/Contents"
@@ -28,7 +28,8 @@ echo "==> Assembling $APP_DIR..."
 rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "$BIN_PATH" "$MACOS_DIR/GoogleAccountHub"
-chmod +x "$MACOS_DIR/GoogleAccountHub"
+cp "$BRIDGE_PATH" "$MACOS_DIR/gahub-bridge"
+chmod +x "$MACOS_DIR/GoogleAccountHub" "$MACOS_DIR/gahub-bridge"
 
 # Generate native macOS AppIcon.icns
 TMP_ICON_DIR="$(mktemp -d)"
