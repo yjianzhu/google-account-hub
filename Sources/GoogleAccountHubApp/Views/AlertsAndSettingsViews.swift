@@ -72,30 +72,34 @@ struct SettingsView: View {
     @State private var manualClientID = ""
     @State private var manualClientSecret = ""
     @State private var showManualEntry = false
-    @State private var extensionIDInput = ""
 
     var body: some View {
         Form {
-            Section("浏览器伴生扩展（订阅 / 家庭组一键同步）") {
-                LabeledContent("Native Messaging 桥接") {
-                    StatusBadge(status: appState.chromeBridgeRegistered ? .ok : .notConfigured)
+            Section("浏览器自动同步（零桥接注册）") {
+                LabeledContent("本地直连接收器") {
+                    if appState.ingestServerPort > 0 {
+                        Text("运行中 · 127.0.0.1:\(appState.ingestServerPort)")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.green)
+                    } else {
+                        Text("未启动")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
                 }
-                Text("在 Chrome / Arc / Edge 打开 chrome://extensions → 开启开发者模式 → 加载已解压扩展程序（选择 browser-extension 目录），复制 32 位扩展 ID 填到下方注册即可。")
+                LabeledContent("Chrome / Arc 扩展") {
+                    Text(appState.extensionConnected ? "已直连（无需注册桥接）" : "装上即连（无需扩展 ID）")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(appState.extensionConnected ? .green : .secondary)
+                }
+                Text("在 Chrome 打开 chrome://extensions 开启开发者模式，把 browser-extension 目录拖进去一次即生效——之后在 App 点「同步订阅/家庭」会自动提取并关闭临时标签页。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    TextField("粘贴 Chrome 扩展 ID（32 位字母）", text: $extensionIDInput)
-                    Button("注册本地桥接") {
-                        appState.registerChromeNativeBridge(extensionID: extensionIDInput)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(extensionIDInput.trimmingCharacters(in: .whitespacesAndNewlines).count < 16)
-                }
                 HStack(spacing: 10) {
-                    Button("在 Finder 中打开扩展目录…") {
+                    Button("打开 browser-extension 目录…") {
                         appState.revealExtensionFolderInFinder()
                     }
-                    Button("使用免扩展剪贴板采集…") {
+                    Button("Safari / 免扩展粘贴解析…") {
                         appState.showingSettingsSheet = false
                         appState.openSmartImport()
                     }

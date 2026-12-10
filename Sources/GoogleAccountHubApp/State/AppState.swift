@@ -58,6 +58,7 @@ final class AppState {
     let alertEngine: AlertEngine
     let exportService: ExportService
     let ingestionService: BrowserIngestionService
+    let localIngestServer: LocalIngestServer
 
     var selectedSection: SidebarSection = .overview
     var selectedAccountID: String?
@@ -67,7 +68,10 @@ final class AppState {
     var smartImportAccountID: String?
     var snapshot: DashboardSnapshot
     var storageHistory: [StorageHistoryPoint] = []
-    var chromeBridgeRegistered: Bool = false
+    var ingestServerPort: UInt16 = 0
+    var extensionConnected: Bool = false
+    var browserSyncAccountName: String?
+    var browserSyncCompletedPages: Set<String> = []
 
     var oauthClientConfigured: Bool = false
     var configuredClientIDPreview: String?
@@ -93,6 +97,7 @@ final class AppState {
             let alerts = AlertEngine(db: db, enableSystemNotifications: true)
             let exporter = ExportService(db: db)
             let ingestion = BrowserIngestionService(db: db)
+            let ingestServer = LocalIngestServer(db: db)
 
             self.db = db
             self.vault = vault
@@ -103,14 +108,14 @@ final class AppState {
             self.alertEngine = alerts
             self.exportService = exporter
             self.ingestionService = ingestion
+            self.localIngestServer = ingestServer
             self.snapshot = (try? query.fetchDashboardSnapshot()) ?? .empty
 
             // Silently bootstrap Desktop OAuth client from bundled Resources or workspace `local/`
             // so the user can click "Browser Login" directly with zero manual JSON import.
             bootstrapOAuthClientConfigIfNeeded()
             refreshOAuthConfigStatus()
-            refreshChromeBridgeStatus()
-            observeExternalIngestionNotifications()
+            startLocalIngestServer()
 
             if selectedAccountID == nil {
                 selectedAccountID = snapshot.accountRows.first?.id
@@ -675,7 +680,90 @@ final class AppState {
         }
     }
 
-    // MARK: - V0.2 Browser Ingestion & Chrome Native Messaging Bridge
+    // MARK: - Zero-Registration Local Ingest Server & 1-Click Auto-Sync
+
+    private func startLocalIngestServer() {
+        localIngestServer.setCallbacks(
+            onIngested: { [weak self] event in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.extensionConnected = true
+                    self.browserSyncCompletedPages.insert(event.pageType.rawValue)
+                    _ = try? await self.alertEngine.evaluateAllRules()
+                    self.reloadSnapshot()
+                    self.showToast(event.result.summaryText)
+
+                    if self.browserSyncAccountName != nil && self.browserSyncCompletedPages.count >= 3 {
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.5))
+                            self.finishBrowserSyncWindow()
+                        }
+                    }
+                }
+            },
+            onExtensionHeartbeat: { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.extensionConnected = true
+                }
+            },
+            onError: { [weak self] message in
+                Task { @MainActor [weak self] in
+                    self?.errorMessage = message
+                }
+            }
+        )
+
+        Task {
+            if let port = try? await localIngestServer.start(port: LocalIngestServer.defaultPort) {
+                self.ingestServerPort = port
+            }
+        }
+    }
+
+    /// 1-click flow: opens Payments/Subscriptions, Google Families, and Google One Storage for this account
+    /// in the user's browser; the zero-registration extension auto-extracts and auto-closes helper tabs.
+    func startOneClickBrowserSync(for accountID: String?) {
+        let resolvedID = accountID ?? selectedAccountID ?? snapshot.accountRows.first(where: { !$0.account.isDemo })?.id
+        guard let resolvedID,
+              let row = snapshot.accountRows.first(where: { $0.id == resolvedID })
+        else {
+            showToast("请先添加一个 Google 账号")
+            return
+        }
+        let email = row.account.email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !email.isEmpty else {
+            errorMessage = "该账号尚未填写邮箱，无法定向打开官方页面。"
+            return
+        }
+
+        browserSyncAccountName = row.account.displayName
+        browserSyncCompletedPages = []
+        localIngestServer.beginSyncWindow(
+            accountID: row.id,
+            email: email,
+            autoCloseTabs: true,
+            durationSeconds: 75
+        )
+
+        let portals: [GooglePortal] = [.account, .families, .googleOneStorage]
+        for portal in portals {
+            openOfficialPortal(portal, email: email)
+        }
+
+        // Auto-clear progress indicator after window expiry
+        Task {
+            try? await Task.sleep(for: .seconds(75))
+            if self.browserSyncAccountName == row.account.displayName {
+                self.finishBrowserSyncWindow()
+            }
+        }
+    }
+
+    func finishBrowserSyncWindow() {
+        localIngestServer.endSyncWindow()
+        browserSyncAccountName = nil
+        browserSyncCompletedPages = []
+    }
 
     func openSmartImport(for accountID: String? = nil) {
         smartImportAccountID = accountID ?? selectedAccountID ?? snapshot.accountRows.first?.id
@@ -696,90 +784,6 @@ final class AppState {
             showToast(result.summaryText)
         } catch {
             errorMessage = error.localizedDescription
-        }
-    }
-
-    private func observeExternalIngestionNotifications() {
-        DistributedNotificationCenter.default().addObserver(
-            forName: .googleAccountHubDataDidChange,
-            object: nil,
-            queue: .main
-        ) { [weak self] notification in
-            let summary = notification.userInfo?["summary"] as? String
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                _ = try? await self.alertEngine.evaluateAllRules()
-                self.reloadSnapshot()
-                self.showToast(summary ?? "已从浏览器扩展同步最新数据")
-            }
-        }
-    }
-
-    func refreshChromeBridgeStatus() {
-        let hostName = "com.local.googleaccounthub.bridge.json"
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let paths = [
-            "Library/Application Support/Google/Chrome/NativeMessagingHosts/\(hostName)",
-            "Library/Application Support/Arc/User Data/NativeMessagingHosts/\(hostName)",
-            "Library/Application Support/BraveSoftware/Brave-Browser/NativeMessagingHosts/\(hostName)",
-            "Library/Application Support/Microsoft Edge/NativeMessagingHosts/\(hostName)",
-        ]
-        chromeBridgeRegistered = paths.contains { FileManager.default.fileExists(atPath: home.appendingPathComponent($0).path) }
-    }
-
-    func registerChromeNativeBridge(extensionID: String) {
-        let trimmed = extensionID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 16 else {
-            errorMessage = "请输入有效的 Chrome 扩展 ID（32 位字母，可在 chrome://extensions 页面复制）。"
-            return
-        }
-        guard let execURL = Bundle.main.executableURL else {
-            errorMessage = "无法定位当前应用路径。"
-            return
-        }
-        let bridgeURL = execURL.deletingLastPathComponent().appendingPathComponent("gahub-bridge")
-        guard FileManager.default.isExecutableFile(atPath: bridgeURL.path) else {
-            errorMessage = "未找到伴生桥接程序 gahub-bridge，请重新运行 ./scripts/bundle_app.sh 打包。"
-            return
-        }
-
-        let hostName = "com.local.googleaccounthub.bridge"
-        let manifest: [String: Any] = [
-            "name": hostName,
-            "description": "Google Account Hub Native Messaging Bridge",
-            "path": bridgeURL.path,
-            "type": "stdio",
-            "allowed_origins": ["chrome-extension://\(trimmed)/"],
-        ]
-
-        do {
-            let jsonData = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])
-            let home = FileManager.default.homeDirectoryForCurrentUser
-            let browserRoots = [
-                "Library/Application Support/Google/Chrome",
-                "Library/Application Support/Arc/User Data",
-                "Library/Application Support/BraveSoftware/Brave-Browser",
-                "Library/Application Support/Microsoft Edge",
-            ]
-            var written = 0
-            for root in browserRoots {
-                let rootURL = home.appendingPathComponent(root, isDirectory: true)
-                if FileManager.default.fileExists(atPath: rootURL.path) {
-                    let hostsDir = rootURL.appendingPathComponent("NativeMessagingHosts", isDirectory: true)
-                    try FileManager.default.createDirectory(at: hostsDir, withIntermediateDirectories: true)
-                    try jsonData.write(to: hostsDir.appendingPathComponent("\(hostName).json"), options: .atomic)
-                    written += 1
-                }
-            }
-            if written == 0 {
-                let defaultDir = home.appendingPathComponent("Library/Application Support/Google/Chrome/NativeMessagingHosts", isDirectory: true)
-                try FileManager.default.createDirectory(at: defaultDir, withIntermediateDirectories: true)
-                try jsonData.write(to: defaultDir.appendingPathComponent("\(hostName).json"), options: .atomic)
-            }
-            refreshChromeBridgeStatus()
-            showToast("已注册浏览器 Native Messaging 桥接，刷新 Google 页面即可一键同步。")
-        } catch {
-            errorMessage = "注册浏览器桥接失败：\(error.localizedDescription)"
         }
     }
 

@@ -425,6 +425,46 @@ struct OAuthFloatingPill: View {
     }
 }
 
+struct BrowserSyncFloatingPill: View {
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        if let name = appState.browserSyncAccountName {
+            let done = appState.browserSyncCompletedPages
+            HStack(spacing: 12) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("正在同步 \(name)：")
+                    .font(.callout.weight(.semibold))
+                statusChip("订阅", ok: done.contains(IngestPageType.paymentsSubscriptions.rawValue) || done.contains(IngestPageType.auto.rawValue))
+                statusChip("家庭组", ok: done.contains(IngestPageType.families.rawValue))
+                statusChip("存储分项", ok: done.contains(IngestPageType.googleOneStorage.rawValue))
+                Button("完成") {
+                    appState.finishBrowserSyncWindow()
+                }
+                .controlSize(.small)
+                .buttonStyle(.bordered)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.green.opacity(0.35), lineWidth: 1))
+            .shadow(color: .black.opacity(0.14), radius: 14, x: 0, y: 6)
+        }
+    }
+
+    private func statusChip(_ title: String, ok: Bool) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: ok ? "checkmark.circle.fill" : "circle.dotted")
+                .font(.caption2)
+                .foregroundStyle(ok ? .green : .secondary)
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(ok ? .primary : .secondary)
+        }
+    }
+}
+
 // MARK: - Date Formatters
 
 enum DateDisplay {

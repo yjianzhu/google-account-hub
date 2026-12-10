@@ -68,6 +68,7 @@ struct SelfTestMain {
             ("GooglePageTextParser extracts Google Families manager, members & invited", testPageParserFamilies),
             ("GooglePageTextParser extracts exact Google One Drive/Gmail/Photos bytes", testPageParserGoogleOneBreakdown),
             ("BrowserIngestionService rejects missing/unknown email & upserts idempotently", testBrowserIngestionAntiMixUpAndUpsert),
+            ("LocalIngestServer blocks web origins/CSRF & accepts Chrome extension auto-ingest", testLocalIngestServerSecurityAndIngest),
         ]
 
         var passed = 0
@@ -690,6 +691,64 @@ struct SelfTestMain {
         let aliceRow = snap.accountRows.first(where: { $0.id == alice.id })
         try expect(aliceRow?.account.paymentsCountry == "美国", "paymentsCountry updated")
         try expect(aliceRow?.googleOneBreakdown?.gmailBytes == 12_000_000_000, "exact gmail breakdown exposed")
+    }
+
+    private static func testLocalIngestServerSecurityAndIngest() async throws {
+        let db = try DatabaseManager.openInMemory()
+        let manual = ManualEntryService(db: db)
+        let alice = try manual.createManualAccount(alias: "Alice", email: "alice@gmail.com")
+
+        let server = LocalIngestServer(db: db)
+        let port = try await server.start(port: 0)
+        defer { server.stop() }
+        try expect(port > 0, "ephemeral localhost port assigned")
+
+        let base = "http://127.0.0.1:\(port)"
+
+        // 1) Missing X-GAHub-Client header MUST return 403
+        let noHeaderReq = URLRequest(url: URL(string: "\(base)/ping")!)
+        let (_, noHeaderResp) = try await URLSession.shared.data(for: noHeaderReq)
+        try expect((noHeaderResp as? HTTPURLResponse)?.statusCode == 403, "missing client header must be rejected")
+
+        // 2) Malicious website Origin (https://evil.com) MUST return 403 even with header
+        var evilOriginReq = URLRequest(url: URL(string: "\(base)/ping")!)
+        evilOriginReq.setValue(LocalIngestServer.requiredClientHeader, forHTTPHeaderField: "X-GAHub-Client")
+        evilOriginReq.setValue("https://evil.com", forHTTPHeaderField: "Origin")
+        let (_, evilResp) = try await URLSession.shared.data(for: evilOriginReq)
+        try expect((evilResp as? HTTPURLResponse)?.statusCode == 403, "web origin must be rejected")
+
+        // 3) OPTIONS CORS preflight MUST return 403
+        var optReq = URLRequest(url: URL(string: "\(base)/ingest")!)
+        optReq.httpMethod = "OPTIONS"
+        let (_, optResp) = try await URLSession.shared.data(for: optReq)
+        try expect((optResp as? HTTPURLResponse)?.statusCode == 403, "OPTIONS preflight must be rejected")
+
+        // 4) Genuine chrome-extension:// Origin + active sync window ingests & returns autoCloseTab=true!
+        server.beginSyncWindow(accountID: alice.id, email: "alice@gmail.com", autoCloseTabs: true)
+
+        var ingestReq = URLRequest(url: URL(string: "\(base)/ingest")!)
+        ingestReq.httpMethod = "POST"
+        ingestReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        ingestReq.setValue(LocalIngestServer.requiredClientHeader, forHTTPHeaderField: "X-GAHub-Client")
+        ingestReq.setValue("chrome-extension://abcdefghijklmnopabcdefghijklmnop", forHTTPHeaderField: "Origin")
+
+        let bodyObj: [String: Any] = [
+            "pageURL": "https://families.google.com/families",
+            "pageType": "families",
+            "detectedEmail": "alice@gmail.com",
+            "rawText": "你的家庭组\nAlice\n家庭组管理员\nalice@gmail.com\nBob\n家庭成员\nbob@gmail.com",
+        ]
+        ingestReq.httpBody = try JSONSerialization.data(withJSONObject: bodyObj)
+
+        let (respData, okResp) = try await URLSession.shared.data(for: ingestReq)
+        try expect((okResp as? HTTPURLResponse)?.statusCode == 200, "extension ingest must return 200")
+        let json = try JSONSerialization.jsonObject(with: respData) as? [String: Any]
+        try expect(json?["ok"] as? Bool == true, "ingest ok=true")
+        try expect(json?["autoCloseTab"] as? Bool == true, "autoCloseTab=true during active sync window")
+        try expect(json?["familyMembersUpserted"] as? Int == 2, "2 family members persisted")
+
+        let snap = try DashboardQueryService(db: db).fetchDashboardSnapshot()
+        try expect(snap.familyDirectoryMembers.count == 2, "family directory persisted via LocalIngestServer")
     }
 
     private static func expectUnwrap<T>(_ value: T?, _ message: String) throws -> T {

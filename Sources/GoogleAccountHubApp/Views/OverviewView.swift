@@ -506,14 +506,15 @@ struct AccountInspectorView: View {
                     .disabled(row.account.isDemo || !row.account.isVerified || appState.syncingAccountIDs.contains(row.id))
 
                     Button {
-                        appState.openSmartImport(for: row.id)
+                        appState.startOneClickBrowserSync(for: row.id)
                     } label: {
-                        Label("采集订阅/家庭", systemImage: "arrow.down.doc")
+                        Label("同步订阅/家庭", systemImage: "arrow.triangle.2.circlepath")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .disabled(row.account.isDemo)
+                    .help("一键在浏览器打开订阅、家庭组与存储页，扩展自动回传并关闭临时标签")
 
                     Button {
                         appState.selectedAccountID = row.id

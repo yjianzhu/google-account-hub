@@ -86,9 +86,9 @@ private struct MainRootView: View {
                 // Sleek bottom sidebar footer
                 HStack(spacing: 8) {
                     Circle()
-                        .fill(appState.oauthClientConfigured ? Color.green : Color.orange)
+                        .fill(appState.extensionConnected ? Color.green : (appState.ingestServerPort > 0 ? Color.blue : Color.orange))
                         .frame(width: 7, height: 7)
-                    Text(appState.oauthClientConfigured ? "Keychain 已就绪" : "待配置 OAuth")
+                    Text(appState.extensionConnected ? "Chrome 扩展已直连" : (appState.ingestServerPort > 0 ? "本地直连就绪" : "初始化中"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -112,6 +112,7 @@ private struct MainRootView: View {
 
                 VStack(spacing: 10) {
                     OAuthFloatingPill()
+                    BrowserSyncFloatingPill()
 
                     if let error = appState.errorMessage {
                         HStack(spacing: 10) {

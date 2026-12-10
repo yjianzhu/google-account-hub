@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
-  "name": "Google Account Hub Bridge",
-  "version": "0.2.0",
-  "description": "用户手动触发：从已登录的 Google One / Payments / Families 页面提取可见订阅、家庭组与存储分项并发送至本地 macOS Google Account Hub（零 Cookie、零后台静默抓取）。",
+  "name": "Google Account Hub Sync",
+  "version": "0.2.1",
+  "description": "零配置直连本地 macOS Google Account Hub：自动同步 Google One / 订阅 / Payments 地区与家庭组信息，无需注册桥接、不碰 Cookie。",
   "permissions": [
     "activeTab",
-    "nativeMessaging"
+    "storage"
   ],
   "host_permissions": [
+    "http://127.0.0.1:47821/*",
     "https://one.google.com/*",
     "https://payments.google.com/*",
     "https://families.google.com/*",
@@ -31,7 +32,7 @@
     }
   ],
   "action": {
-    "default_title": "同步当前页到 Google Account Hub",
+    "default_title": "Google Account Hub Sync",
     "default_popup": "popup.html"
   }
 }

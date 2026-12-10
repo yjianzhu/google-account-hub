@@ -34,9 +34,9 @@ struct StorageView: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
-                    appState.openSmartImport(for: selectedRow?.id)
+                    appState.startOneClickBrowserSync(for: selectedRow?.id)
                 } label: {
-                    Label("采集精确分项", systemImage: "arrow.down.doc")
+                    Label("同步精确分项", systemImage: "arrow.triangle.2.circlepath")
                 }
                 .disabled(appState.snapshot.accountRows.isEmpty)
 

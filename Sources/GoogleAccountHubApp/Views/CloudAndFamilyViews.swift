@@ -208,10 +208,18 @@ struct FamilyView: View {
         .navigationTitle("家庭组")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    appState.openSmartImport()
+                Menu {
+                    ForEach(appState.snapshot.accountRows.filter { !$0.account.isDemo }) { row in
+                        Button("同步 \(row.account.displayName) 的家庭组") {
+                            appState.startOneClickBrowserSync(for: row.id)
+                        }
+                    }
+                    Divider()
+                    Button("免扩展剪贴板粘贴解析…") {
+                        appState.openSmartImport()
+                    }
                 } label: {
-                    Label("从 Families 页面采集", systemImage: "arrow.down.doc")
+                    Label("一键同步家庭组", systemImage: "arrow.triangle.2.circlepath")
                 }
                 .disabled(appState.snapshot.accountRows.isEmpty)
 

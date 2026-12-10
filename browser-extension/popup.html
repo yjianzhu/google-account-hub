@@ -2,12 +2,12 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <title>Google Account Hub Bridge</title>
+  <title>Google Account Hub Sync</title>
   <style>
     :root { color-scheme: light dark; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
-      width: 310px;
+      width: 300px;
       margin: 0;
       padding: 16px;
       background: canvas;
@@ -20,10 +20,7 @@
       justify-content: space-between;
       margin-bottom: 12px;
     }
-    .title {
-      font-size: 14px;
-      font-weight: 700;
-    }
+    .title { font-size: 14px; font-weight: 700; }
     .pill {
       font-size: 11px;
       padding: 2px 8px;
@@ -47,6 +44,13 @@
     }
     .label { opacity: 0.65; }
     .value { font-weight: 600; text-align: right; word-break: break-all; }
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+      font-size: 12px;
+    }
     button {
       width: 100%;
       padding: 9px 12px;
@@ -72,7 +76,7 @@
 <body>
   <div class="header">
     <div class="title">Google Account Hub</div>
-    <div id="bridge-pill" class="pill">检测中…</div>
+    <div id="hub-pill" class="pill">连接中…</div>
   </div>
 
   <div class="card">
@@ -81,17 +85,22 @@
       <span id="page-type" class="value">—</span>
     </div>
     <div class="row">
-      <span class="label">识别账号</span>
+      <span class="label">当前账号</span>
       <span id="detected-email" class="value">读取中…</span>
     </div>
     <div class="row" style="margin-bottom: 0;">
-      <span class="label">本地匹配</span>
+      <span class="label">账号校验</span>
       <span id="match-status" class="value">—</span>
     </div>
   </div>
 
-  <button id="sync-btn" disabled>提取并同步到本地 App</button>
-  <div id="status-msg" class="status">请在 Google One / Payments / Families 页面点击上方按钮。</div>
+  <label class="toggle-row">
+    <span>访问 Google 官方页时自动同步</span>
+    <input type="checkbox" id="auto-sync-toggle" checked />
+  </label>
+
+  <button id="sync-btn" disabled>立即同步当前页</button>
+  <div id="status-msg" class="status">零配置直连本地 App，无需注册桥接。</div>
 
   <script src="popup.js"></script>
 </body>
