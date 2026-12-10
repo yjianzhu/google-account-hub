@@ -58,9 +58,7 @@ public final class LoopbackOAuthServer: Sendable {
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let queue = DispatchQueue(label: "com.googleaccounthub.oauth.loopback")
 
-    private let syncJobID: UUID?
-
-    public init(syncJobID: UUID? = nil) { self.syncJobID = syncJobID }
+    public init() {}
 
     /// Starts listening on `127.0.0.1:<port>` (pass `0` for an OS-assigned ephemeral port)
     /// and returns the exact `redirect_uri` to pass to Google OAuth.
@@ -316,7 +314,7 @@ public final class LoopbackOAuthServer: Sendable {
         )
 
         let isSuccess = (result.error == nil && result.code != nil)
-        let html = Self.renderCompletionHTML(isSuccess: isSuccess, error: result.error, syncJobID: syncJobID)
+        let html = Self.renderCompletionHTML(isSuccess: isSuccess, error: result.error)
         sendHTTPResponse(
             status: isSuccess ? "200 OK" : "400 Bad Request",
             body: html,
@@ -361,15 +359,7 @@ public final class LoopbackOAuthServer: Sendable {
         })
     }
 
-    private static func renderCompletionHTML(isSuccess: Bool, error: String?, syncJobID: UUID?) -> String {
-        if isSuccess, let syncJobID {
-            let url = "http://127.0.0.1:\(LocalIngestServer.defaultPort)/sync#\(syncJobID.uuidString)"
-            return """
-            <!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">
-            <meta http-equiv="refresh" content="0;url=\(url)"><title>Google Account Hub</title>
-            <a href="\(url)">继续同步账号</a>
-            """
-        }
+    private static func renderCompletionHTML(isSuccess: Bool, error: String?) -> String {
         let title = isSuccess ? "授权已完成" : "授权未完成"
         let heading = isSuccess ? "Google 账号授权成功" : "Google 账号授权被取消或失败"
         let message: String

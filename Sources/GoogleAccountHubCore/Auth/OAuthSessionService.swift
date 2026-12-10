@@ -60,7 +60,6 @@ public actor OAuthSessionService: AccessTokenProvider {
     public func authorizeBaseAccount(
         targetAccountID: String? = nil,
         openInBrowser: Bool = true,
-        syncJobID: UUID? = nil,
         onAuthURLReady: (@Sendable (URL) -> Void)? = nil
     ) async throws -> AccountRecord {
         guard activeLoopbackServer == nil else {
@@ -75,7 +74,7 @@ public actor OAuthSessionService: AccessTokenProvider {
             return try AccountRecord.fetchOne(db, key: targetAccountID)
         }
 
-        let server = LoopbackOAuthServer(syncJobID: syncJobID)
+        let server = LoopbackOAuthServer()
         activeLoopbackServer = server
         defer {
             server.stop()

@@ -92,7 +92,7 @@ struct SettingsView: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(appState.extensionConnected ? .green : .secondary)
                 }
-                Text("在 chrome://extensions 开启开发者模式，选择「加载已解压的扩展程序」并选中 browser-extension 文件夹。已安装旧版时请点「重新加载」。登录时会自动检查订阅、家庭组、存储分项和付款地区。")
+                Text("在 chrome://extensions 开启开发者模式，选择「加载已解压的扩展程序」并选中 browser-extension 文件夹。已安装旧版时请点「重新加载」。Chrome 运行时会在后台检查订阅、家庭组、存储分项和付款地区，无需打开页面。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 HStack(spacing: 10) {

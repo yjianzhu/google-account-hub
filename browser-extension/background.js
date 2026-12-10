@@ -1,63 +1,71 @@
 const hub = "http://127.0.0.1:47821";
-const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const alarmName = "background-sync";
+let polling;
 
-async function request(path, body, job) {
-  const headers = { "X-GAHub-Client": "chrome-mv3-jobs-v1" };
-  if (job) headers["X-GAHub-Job"] = job;
-  if (body) headers["Content-Type"] = "application/json";
-  const response = await fetch(hub + path, { method: body ? "POST" : "GET", headers, body: JSON.stringify(body) });
-  return { ...(await response.json()), httpStatus: response.status };
+async function request(path, body = {}, extraHeaders = {}) {
+  const response = await fetch(hub + path, {
+    method: "POST",
+    headers: { "X-GAHub-Client": "chrome-mv3-silent-v1", "Content-Type": "application/json", ...extraHeaders },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(8000),
+  });
+  return response.json();
 }
 
-async function runPage(job, email, page, windowId) {
-  let tab;
-  let result = { status: "retry" };
-  let lastSnapshot;
+async function readPage(task, page, tabs) {
+  for (const tab of tabs) {
+    if (tab.discarded) continue;
+    const data = await chrome.tabs.sendMessage(tab.id, {
+      type: "GAHUB_EXTRACT_PAGE", expectedEmail: task.email, expectedSource: page.source,
+    }).catch(() => null);
+    if (data?.source === page.source && data.detectedEmail === task.email && ["empty", "imported"].includes(data.status)) return data;
+  }
+  return chrome.runtime.sendMessage({ type: "GAHUB_READ_HTML", source: page.source, email: task.email });
+}
+
+async function sync() {
+  const stored = await chrome.storage.local.get("profileID");
+  const profileID = stored.profileID || crypto.randomUUID();
+  if (!stored.profileID) await chrome.storage.local.set({ profileID });
+  const reply = await request("/work", {}, { "X-GAHub-Profile": profileID });
+  if (!reply.work?.length) return;
+  const contexts = await chrome.runtime.getContexts({ contextTypes: ["OFFSCREEN_DOCUMENT"] });
+  if (!contexts.length) {
+    await chrome.offscreen.createDocument({
+      url: "offscreen.html", reasons: ["DOM_PARSER"], justification: "在本机解析官方页面，后台同步账号资料",
+    });
+  }
   try {
-    tab = await chrome.tabs.create({ windowId, url: page.url, active: false });
-    // The worker addresses only tabs it created for this claim.
-    for (let attempt = 0; attempt < 24; attempt++) {
-      await delay(900);
-      const data = await chrome.tabs.sendMessage(tab.id, { type: "GAHUB_EXTRACT_PAGE" }).catch(() => null);
-      if (!data || data.source !== page.source) continue;
-      result = data;
-      if (data.detectedEmail && data.detectedEmail !== email) {
-        result = { status: "identity" };
-        break;
-      }
-      if (data.status === "verification") break;
-      // Wait for two matching reads so a partially rendered card does not finish a task.
-      const signature = JSON.stringify(data);
-      if (["imported", "empty"].includes(data.status) && signature === lastSnapshot) break;
-      lastSnapshot = signature;
-      if (["imported", "empty"].includes(data.status)) result = { status: "retry" };
+    const tabs = await chrome.tabs.query({ url: chrome.runtime.getManifest().content_scripts[0].matches });
+    // Submit each account independently. The receiver checks source, ticket, and actual page identity.
+    for (const task of reply.work) {
+      await Promise.allSettled(task.pages.map(async page => {
+        const data = await readPage(task, page, tabs).catch(() => ({ status: "retry" }));
+        await request("/result", { ...data, source: page.source }, { "X-GAHub-Job": task.ticket });
+      }));
     }
-  } catch (_) { /* A closed tab becomes a retryable source. */ }
-  const reply = await request("/result", { ...result, source: page.source }, job);
-  if (reply.close && tab) {
-    const current = await chrome.tabs.get(tab.id).catch(() => null);
-    if (current?.url === result.pageURL && !current.pendingUrl) await chrome.tabs.remove(tab.id);
+  } finally {
+    await chrome.offscreen.closeDocument();
   }
 }
 
-async function dispatch(job, sender) {
-  if (!sender.tab || new URL(sender.url).origin !== hub || new URL(sender.url).pathname !== "/sync") {
-    return { ok: false };
-  }
-  // The OAuth callback may arrive just before the native token exchange finishes.
-  const reply = await request("/claim", {}, job);
-  if (!reply.ok) return reply;
-  await Promise.allSettled(reply.pages.map(page => runPage(job, reply.email, page, sender.tab.windowId)));
-  return { ok: true };
+function poll() {
+  if (!polling) polling = sync().catch(() => {}).finally(() => { polling = null; });
+  return polling;
+}
+async function start() {
+  if (!await chrome.alarms.get(alarmName)) await chrome.alarms.create(alarmName, { periodInMinutes: 1 });
+  await poll();
 }
 
+chrome.runtime.onInstalled.addListener(start);
+chrome.runtime.onStartup.addListener(start);
+chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === alarmName) poll(); });
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   let operation;
-  if (message.type === "GAHUB_JOB") operation = dispatch(message.job, sender);
-  else if (message.type === "GAHUB_PING") operation = request("/ping");
-  else if (message.type === "GAHUB_MANUAL_INGEST" && sender.url === chrome.runtime.getURL("popup.html")) {
-    operation = request("/manual", message.payload);
-  } else return false;
-  operation.then(respond, () => respond({ ok: false, error: "无法连接本地 App，请确认 Google Account Hub 正在运行。" }));
+  if (sender.url !== chrome.runtime.getURL("popup.html")) return false;
+  if (message.type === "GAHUB_PING") operation = request("/ping");
+  else if (message.type === "GAHUB_MANUAL_INGEST") operation = request("/manual", message.payload);
+  else return false;
+  operation.then(respond, () => respond({ ok: false, error: "暂时无法连接本地 App。" }));
   return true;
 });

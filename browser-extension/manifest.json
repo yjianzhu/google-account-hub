@@ -1,10 +1,13 @@
 {
   "manifest_version": 3,
   "name": "Google Account Hub Sync",
-  "version": "0.3.0",
-  "description": "连接 Google 账号时，在本机同步订阅、家庭组、存储分项和付款地区。",
+  "version": "0.4.0",
+  "description": "在本机后台同步 Google 订阅、家庭组、存储分项和付款地区。",
   "permissions": [
-    "activeTab"
+    "activeTab",
+    "alarms",
+    "offscreen",
+    "storage"
   ],
   "host_permissions": [
     "http://127.0.0.1:47821/*",
@@ -27,16 +30,8 @@
         "https://play.google.com/store/account/*"
       ],
       "js": [
+        "capture.js",
         "content.js"
-      ],
-      "run_at": "document_idle"
-    },
-    {
-      "matches": [
-        "http://127.0.0.1/sync*"
-      ],
-      "js": [
-        "handoff.js"
       ],
       "run_at": "document_idle"
     }
@@ -44,5 +39,7 @@
   "action": {
     "default_title": "Google Account Hub Sync",
     "default_popup": "popup.html"
-  }
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAw6zCqHpjJIf2Ss+SPX6YFLbwmd3NzbHpKX0EzBU02m2J5TdTN1s0EoF6m8cMVvZobhKimXyzreLMMeCQ1Jz8yZRv4OvTcxQQfzQp5SfDMajqqc7Qcb0m8i2StY8P0wx2wz9VKlWO3MJjPQJjW3jDTDM+NIIKZmlI+mDiZqP7FdlrrBVHwedFYgGlkQ7OY9NRNHFpFfIh7Z09v3nwtvVrnDMRWOKf6bEdtETIITgJoIfX91gRy+KYy1R6Mbbee+9ZC3NUx+NO3Qe4lsamkW84u7ScHL+8eL/u5H4GsNxd6wXqSJ9BWE/zz6iHoxD8CYtcdweEXQ28cXyXoSz1yIhgYQIDAQAB",
+  "minimum_chrome_version": "116"
 }

@@ -506,7 +506,7 @@ struct AccountInspectorView: View {
                     .disabled(row.account.isDemo || !row.account.isVerified || appState.syncingAccountIDs.contains(row.id))
 
                     Button {
-                        appState.startOneClickBrowserSync(for: row.id)
+                        appState.refreshAccountData(for: row.id)
                     } label: {
                         Label("同步订阅/家庭", systemImage: "arrow.triangle.2.circlepath")
                             .frame(maxWidth: .infinity)
@@ -514,7 +514,7 @@ struct AccountInspectorView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .disabled(row.account.isDemo)
-                    .help("一键在浏览器打开订阅、家庭组与存储页，扩展自动回传并关闭临时标签")
+                    .help("查看后台同步进度或提前刷新")
 
                     Button {
                         appState.selectedAccountID = row.id

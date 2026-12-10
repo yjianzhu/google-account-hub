@@ -446,7 +446,7 @@ struct BrowserSyncFloatingPill: View {
                 }
                 if !report.pending && report.needsRetry {
                     HStack {
-                        Button("重试未完成项") { appState.startOneClickBrowserSync(for: id) }
+                        Button("重试未完成项") { appState.refreshAccountData(for: id) }
                         if report.pages.values.contains(.extensionRequired) {
                             Button("查看扩展设置") { appState.showingSettingsSheet = true }
                         }

@@ -48,6 +48,8 @@ public enum SidebarSection: String, CaseIterable, Identifiable, Sendable {
 
 struct AccountSyncReport: Codable {
     var generation: UUID
+    var lastFullAttempt: Date?
+    var lastAttempt: Date?
     var pages: [BrowserSyncSource: BrowserSyncStatus]
     var drive: BrowserSyncStatus?
     var pending: Bool { pages.values.contains(.pending) || drive == .pending }
@@ -136,7 +138,6 @@ final class AppState {
             // so the user can click "Browser Login" directly with zero manual JSON import.
             bootstrapOAuthClientConfigIfNeeded()
             refreshOAuthConfigStatus()
-            startLocalIngestServer()
 
             if selectedAccountID == nil {
                 selectedAccountID = snapshot.accountRows.first?.id
@@ -151,7 +152,12 @@ final class AppState {
                         self.reloadSnapshot()
                     }
                 }
+                await startLocalIngestServer()
                 await runStartupChecks()
+                while !Task.isCancelled {
+                    scheduleBackgroundSync()
+                    do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                }
             }
         } catch {
             fatalError("Failed to initialize GoogleAccountHub database: \(error)")
@@ -320,7 +326,6 @@ final class AppState {
             return
         }
 
-        let handoffID = ingestServerPort > 0 ? UUID() : nil
         isAuthorizing = true
         errorMessage = nil
         pendingAuthURL = nil
@@ -329,11 +334,10 @@ final class AppState {
             do {
                 let account = try await oauthService.authorizeBaseAccount(
                     targetAccountID: targetAccountID,
-                    openInBrowser: false, syncJobID: handoffID
+                    openInBrowser: openInBrowser
                 ) { url in
                     Task { @MainActor in
                         self.pendingAuthURL = url
-                        if openInBrowser { self.openSyncBrowser(url) }
                     }
                 }
                 isAuthorizing = false
@@ -341,7 +345,7 @@ final class AppState {
                 selectedAccountID = account.id
                 isInspectorPresented = true
                 reloadSnapshot()
-                startSync(for: account, handoffID: handoffID, retryOnly: false, includeDrive: true)
+                startSync(for: account, retryOnly: false, includeDrive: true)
             } catch {
                 isAuthorizing = false
                 pendingAuthURL = nil
@@ -370,6 +374,9 @@ final class AppState {
                     provider: .googleBase,
                     revokeRemote: revokeRemote
                 )
+                if let report = syncReports.removeValue(forKey: accountID) {
+                    localIngestServer.cancelJob(report.generation)
+                }
                 reloadSnapshot()
                 showToast(revokeRemote ? "已断开并请求撤销 Google 授权" : "已清除本地连接凭证")
             } catch {
@@ -704,9 +711,9 @@ final class AppState {
         }
     }
 
-    // MARK: - Zero-Registration Local Ingest Server & 1-Click Auto-Sync
+    // MARK: - Local receiver and background account refresh
 
-    private func startLocalIngestServer() {
+    private func startLocalIngestServer() async {
         localIngestServer.setCallbacks(
             onIngested: { [weak self] event in
                 Task { @MainActor [weak self] in
@@ -718,7 +725,10 @@ final class AppState {
             },
             onExtensionHeartbeat: { [weak self] in
                 Task { @MainActor [weak self] in
-                    self?.extensionConnected = true
+                    guard let self else { return }
+                    let resumed = !self.extensionConnected
+                    self.extensionConnected = true
+                    if resumed { self.scheduleBackgroundSync(extensionResumed: true) }
                 }
             },
             onError: { [weak self] message in
@@ -728,27 +738,31 @@ final class AppState {
             }
         )
 
-        Task {
-            do {
-                self.ingestServerPort = try await localIngestServer.start(port: LocalIngestServer.defaultPort)
-            } catch {
-                self.errorMessage = "网页同步接收器未能启动：\(error.localizedDescription)"
+        do {
+            ingestServerPort = try await localIngestServer.start(port: LocalIngestServer.defaultPort)
+        } catch {
+            errorMessage = "网页同步接收器未能启动：\(error.localizedDescription)"
+        }
+    }
+
+    private func scheduleBackgroundSync(extensionResumed: Bool = false) {
+        let now = Date()
+        extensionConnected = localIngestServer.lastExtensionHeartbeatAt.map { now.timeIntervalSince($0) < 150 } ?? false
+        for row in snapshot.accountRows {
+            guard row.account.isVerified, !row.account.isDemo, !row.account.email.isEmpty,
+                  let connection = row.baseConnection, connection.status != .notConfigured else { continue }
+            let report = syncReports[row.id]
+            if report?.pending == true { continue }
+            let fullDue = now.timeIntervalSince(report?.lastFullAttempt ?? .distantPast) >= 3600
+            let retryDue = report?.needsRetry == true && now.timeIntervalSince(report?.lastAttempt ?? .distantPast) >= 900
+            let waitingForBrowser = extensionResumed && report?.pages.values.contains(.extensionRequired) == true
+            if fullDue || retryDue || waitingForBrowser {
+                startSync(for: row.account, retryOnly: !fullDue, includeDrive: connection.status != .authRequired)
             }
         }
     }
 
-    private func openSyncBrowser(_ url: URL) {
-        let workspace = NSWorkspace.shared
-        if let chrome = workspace.urlForApplication(withBundleIdentifier: "com.google.Chrome") {
-            workspace.open([url], withApplicationAt: chrome, configuration: .init()) { _, error in
-                if error != nil { Task { @MainActor in NSWorkspace.shared.open(url) } }
-            }
-        } else {
-            workspace.open(url)
-        }
-    }
-
-    func startOneClickBrowserSync(for accountID: String?) {
+    func refreshAccountData(for accountID: String?) {
         guard let account = snapshot.accountRows.first(where: { $0.id == (accountID ?? selectedAccountID) })?.account,
               !account.isDemo, !account.email.isEmpty else {
             showToast("请先添加带邮箱的 Google 账号")
@@ -756,19 +770,20 @@ final class AppState {
         }
         visibleReportAccountID = account.id
         if syncReports[account.id]?.pending == true { return }
-        startSync(for: account, handoffID: nil, retryOnly: syncReports[account.id]?.needsRetry == true,
+        startSync(for: account, retryOnly: syncReports[account.id]?.needsRetry == true,
                   includeDrive: account.isVerified)
     }
 
-    private func startSync(for account: AccountRecord, handoffID: UUID?, retryOnly: Bool, includeDrive: Bool) {
-        let id = handoffID ?? UUID()
+    private func startSync(for account: AccountRecord, retryOnly: Bool, includeDrive: Bool) {
+        let id = UUID()
         let previous = syncReports[account.id]
         let sources = BrowserSyncSource.allCases.filter { !retryOnly || previous?.pages[$0]?.successful != true }
         let runDrive = includeDrive && (!retryOnly || previous?.drive != .imported)
         var pages = previous?.pages ?? [:]
         for source in sources { pages[source] = ingestServerPort > 0 ? .pending : .extensionRequired }
-        syncReports[account.id] = AccountSyncReport(generation: id, pages: pages, drive: runDrive ? .pending : previous?.drive)
-        visibleReportAccountID = account.id
+        syncReports[account.id] = AccountSyncReport(generation: id,
+            lastFullAttempt: retryOnly ? previous?.lastFullAttempt : Date(), lastAttempt: Date(),
+            pages: pages, drive: runDrive ? .pending : previous?.drive)
 
         if runDrive {
             Task {
@@ -782,16 +797,13 @@ final class AppState {
 
         guard !sources.isEmpty, ingestServerPort > 0 else { return }
         localIngestServer.beginJob(id: id, accountID: account.id, email: account.email, sources: sources)
-        if handoffID == nil, let url = URL(string: "http://127.0.0.1:\(ingestServerPort)/sync#\(id.uuidString)") {
-            openSyncBrowser(url)
-        }
         Task {
             while syncReports[account.id]?.generation == id, let job = localIngestServer.job(id) {
                 var updated = syncReports[account.id]?.pages ?? [:]
                 updated.merge(job.statuses) { _, new in new }
                 if updated != syncReports[account.id]?.pages { syncReports[account.id]?.pages = updated }
-                if !job.statuses.values.contains(.pending) { break }
-                try? await Task.sleep(for: .milliseconds(400))
+                if job.finished { break }
+                try? await Task.sleep(for: .seconds(2))
             }
             localIngestServer.cancelJob(id)
         }

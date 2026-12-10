@@ -200,7 +200,7 @@ private struct AccountDetailWorkspace: View {
 
                 HStack(spacing: 8) {
                     Button {
-                        appState.startOneClickBrowserSync(for: row.id)
+                        appState.refreshAccountData(for: row.id)
                     } label: {
                         Label("同步", systemImage: "arrow.clockwise")
                     }
@@ -274,7 +274,7 @@ private struct AccountDetailWorkspace: View {
                                 .frame(maxWidth: .infinity)
                             }
                         } else {
-                            Text("尚未获取容量，点击右上角「同步」立即拉取。")
+                            Text("等待后台同步 Drive 容量。")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                                 .padding(.vertical, 24)

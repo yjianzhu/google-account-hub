@@ -11,13 +11,14 @@ public struct LocalIngestEvent: Sendable, Equatable {
 /// Zero-registration localhost-only ingest receiver (`127.0.0.1:47821`) for the Chrome MV3 companion extension.
 /// Security guarantees:
 /// - Bound strictly to IPv4 `127.0.0.1`
-/// - Requires custom header `X-GAHub-Client: chrome-mv3-jobs-v1`
-/// - Rejects all `OPTIONS` CORS preflights and any `Origin` that does not start with `chrome-extension://`
-///   (blocks arbitrary websites from calling localhost via CSRF)
+/// - Requires custom header `X-GAHub-Client: chrome-mv3-silent-v1`
+/// - Accepts POSTs from the companion extension origin and rejects browser preflights.
 /// - Never exposes any OAuth tokens or secrets.
 public final class LocalIngestServer: Sendable {
     public static let defaultPort: UInt16 = 47821
-    public static let requiredClientHeader = "chrome-mv3-jobs-v1"
+    public static let requiredClientHeader = "chrome-mv3-silent-v1"
+
+    public static let extensionOrigin = "chrome-extension://ganjefghielfhamnkidkddjnagnlmnij"
 
     private struct State: Sendable {
         var listener: NWListener?
@@ -66,7 +67,7 @@ public final class LocalIngestServer: Sendable {
             jobs.withLock { jobs in
                 jobs = jobs.filter { $0.value.accountID != accountID }
                 jobs[id] = BrowserSyncJob(id: id, accountID: accountID, email: email.lowercased(),
-                    deadline: Date().addingTimeInterval(20),
+                    deadline: Date().addingTimeInterval(180),
                     statuses: Dictionary(uniqueKeysWithValues: sources.map { ($0, .pending) }))
             }
         }
@@ -231,16 +232,6 @@ public final class LocalIngestServer: Sendable {
             }
         }
 
-        if method == "GET", path == "/sync" {
-            let html = """
-            <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="referrer" content="no-referrer">
-            <title>Google Account Hub</title><main><h1>Google Account Hub</h1>
-            <p id="status">请在装有 Google Account Hub 扩展的 Chrome 中继续。Drive 容量会在 App 中独立同步。</p></main></html>
-            """
-            send(status: "200 OK", body: Data(html.utf8), type: "text/html; charset=utf-8", on: connection)
-            return
-        }
-
         // Strict CSRF & Origin firewall:
         // 1) Reject all browser CORS preflights so web pages cannot probe or bypass custom header requirement
         if method == "OPTIONS" {
@@ -254,12 +245,10 @@ public final class LocalIngestServer: Sendable {
             return
         }
 
-        // 3) If an Origin header is present, ONLY allow chrome-extension:// origins (block all http/https web origins)
-        if let origin = headers["origin"], !origin.isEmpty {
-            guard origin.lowercased().hasPrefix("chrome-extension://") else {
-                sendJSON(status: "403 Forbidden", payload: ["ok": false, "error": "Web origins are not permitted"], on: connection)
-                return
-            }
+        // Chrome includes the calling extension origin on cross-origin POSTs.
+        guard method == "POST", headers["origin"] == Self.extensionOrigin else {
+            sendJSON(status: "403 Forbidden", payload: ["ok": false], on: connection)
+            return
         }
 
         // Record extension heartbeat
@@ -270,31 +259,41 @@ public final class LocalIngestServer: Sendable {
         heartbeatCallback?()
 
         switch (method, path) {
-        case ("GET", "/ping"):
+        case ("POST", "/ping"):
             handlePing(on: connection)
-        case ("POST", "/claim"), ("POST", "/result"):
-            guard let key = headers["x-gahub-job"].flatMap(UUID.init(uuidString:)),
-                  var job = job(key) else {
+        case ("POST", "/work"):
+            guard let profile = headers["x-gahub-profile"].flatMap(UUID.init(uuidString:)) else {
+                sendJSON(status: "400 Bad Request", payload: ["ok": false], on: connection)
+                return
+            }
+            let assignments = jobs.withLock { jobs -> [(UUID, BrowserSyncJob)] in
+                var assignments: [(UUID, BrowserSyncJob)] = []
+                for key in Array(jobs.keys) {
+                    guard var job = jobs[key], Date() < job.deadline, !job.finished, job.tickets[profile] == nil else { continue }
+                    let ticket = UUID()
+                    job.tickets[profile] = ticket
+                    jobs[key] = job
+                    assignments.append((ticket, job))
+                }
+                return assignments
+            }
+            let work = assignments.map { ticket, job -> [String: Any] in
+                let pages = BrowserSyncSource.allCases.compactMap { source -> [String: String]? in
+                    guard let status = job.statuses[source], !status.successful, let url = source.url(email: job.email)
+                    else { return nil }
+                    return ["source": source.rawValue, "url": url.absoluteString]
+                }
+                return ["ticket": ticket.uuidString, "email": job.email, "pages": pages]
+            }
+            sendJSON(status: "200 OK", payload: ["ok": true, "work": work], on: connection)
+        case ("POST", "/result"):
+            guard let ticket = headers["x-gahub-job"].flatMap(UUID.init(uuidString:)),
+                  let job = jobs.withLock({ $0.values.first { $0.tickets.values.contains(ticket) } }),
+                  Date() < job.deadline else {
                 sendJSON(status: "404 Not Found", payload: ["ok": false], on: connection)
                 return
             }
-            if path == "/claim" {
-                let pending = BrowserSyncSource.allCases.filter { job.statuses[$0] == .pending }
-                guard !job.claimed, !pending.isEmpty else {
-                    sendJSON(status: "409 Conflict", payload: ["ok": false], on: connection)
-                    return
-                }
-                job.claimed = true
-                job.deadline = Date().addingTimeInterval(120)
-                jobs.withLock { [job] in $0[key] = job }
-                let pages = pending.compactMap { source -> [String: String]? in
-                    guard let url = source.url(email: job.email) else { return nil }
-                    return ["source": source.rawValue, "url": url.absoluteString]
-                }
-                sendJSON(status: "200 OK", payload: ["ok": true, "email": job.email, "pages": pages], on: connection)
-            } else {
-                handleResult(bodyData, job: job, on: connection)
-            }
+            handleResult(bodyData, job: job, ticket: ticket, on: connection)
         case ("POST", "/manual"):
             handleManual(bodyData, on: connection)
         default:
@@ -352,13 +351,15 @@ public final class LocalIngestServer: Sendable {
         return payload
     }
 
-    private func handleResult(_ data: Data, job: BrowserSyncJob, on connection: NWConnection) {
-        guard job.claimed, let capture = try? JSONDecoder().decode(Capture.self, from: data),
+    private func handleResult(_ data: Data, job: BrowserSyncJob, ticket: UUID, on connection: NWConnection) {
+        guard let capture = try? JSONDecoder().decode(Capture.self, from: data),
               let source = capture.source, let status = capture.status,
-              job.statuses[source] == .pending else {
+              let previous = job.statuses[source], !previous.successful,
+              job.reported[ticket]?.contains(source) != true else {
             sendJSON(status: "409 Conflict", payload: ["ok": false], on: connection)
             return
         }
+        _ = jobs.withLock { $0[job.id]?.reported[ticket, default: []].insert(source) }
         var outcome = status
         switch status {
         case .imported, .empty:
@@ -382,7 +383,7 @@ public final class LocalIngestServer: Sendable {
         default: outcome = .retry
         }
         jobs.withLock { [outcome] in $0[job.id]?.statuses[source] = outcome }
-        sendJSON(status: "200 OK", payload: ["ok": true, "close": outcome.successful], on: connection)
+        sendJSON(status: "200 OK", payload: ["ok": true, "imported": outcome.successful], on: connection)
     }
 
     private func notifyImported(_ result: BrowserIngestionResult, type: IngestPageType) {

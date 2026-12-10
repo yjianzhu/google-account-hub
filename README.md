@@ -30,8 +30,8 @@ open build/GoogleAccountHub.app
 首次启动后：
 1. 进入 **设置 (`⌘,`)** → 点击 **导入 `client_secret_*.json`**（详见 [docs/oauth-setup.md](docs/oauth-setup.md)）。
 2. 在设置中打开 **browser-extension** 文件夹，在 Chrome 的 `chrome://extensions` 开启开发者模式并加载该文件夹。已安装旧版时请点「重新加载」。
-3. 点击 **连接 Google 账号并同步**，选择账号一次。Drive 通过官方 API 同步；同一浏览器配置中的扩展分别检查 Google Payments 和 Play 订阅、家庭组、Google One 存储分项、付款地区。扩展仅在任务或手动导入时读取页面。
-4. 在 App 查看每项结果。Google 要求再次验证时，在保留的标签页中完成验证，再点 **重试未完成项**。缺少扩展时可先使用 Drive，之后补同步。
+3. 首次连接时选择 Google 账号并授权。此后 App 运行期间每小时自动更新，未完成项约每 15 分钟自动重试。Drive 通过官方 API 同步，Chrome 关闭时也能更新。
+4. Chrome 已运行且已加载扩展时，扩展在后台检查订阅、家庭组、存储分项和付款地区，复用已加载的官方页或通过登录会话读取官方 HTML。同步不会启动 Chrome、打开窗口或新建标签页。页面需要交互、仅有动态内容或身份不明确时，保留最近一次成功的数据。
 5. 也可在设置页点击 **载入演示数据** 预览完整仪表盘，体验后随时一键清除。
 
 ## 目录结构

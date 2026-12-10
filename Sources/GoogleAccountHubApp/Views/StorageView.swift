@@ -34,7 +34,7 @@ struct StorageView: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
-                    appState.startOneClickBrowserSync(for: selectedRow?.id)
+                    appState.refreshAccountData(for: selectedRow?.id)
                 } label: {
                     Label("同步精确分项", systemImage: "arrow.triangle.2.circlepath")
                 }

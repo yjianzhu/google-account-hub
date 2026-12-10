@@ -211,7 +211,7 @@ struct FamilyView: View {
                 Menu {
                     ForEach(appState.snapshot.accountRows.filter { !$0.account.isDemo }) { row in
                         Button("同步 \(row.account.displayName) 的家庭组") {
-                            appState.startOneClickBrowserSync(for: row.id)
+                            appState.refreshAccountData(for: row.id)
                         }
                     }
                     Divider()
@@ -219,7 +219,7 @@ struct FamilyView: View {
                         appState.openSmartImport()
                     }
                 } label: {
-                    Label("一键同步家庭组", systemImage: "arrow.triangle.2.circlepath")
+                    Label("刷新家庭组", systemImage: "arrow.triangle.2.circlepath")
                 }
                 .disabled(appState.snapshot.accountRows.isEmpty)
 

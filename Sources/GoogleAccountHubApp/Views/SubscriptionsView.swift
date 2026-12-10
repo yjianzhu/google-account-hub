@@ -66,7 +66,7 @@ struct SubscriptionsView: View {
                 Menu {
                     ForEach(appState.snapshot.accountRows.filter { !$0.account.isDemo }) { row in
                         Button("同步 \(row.account.displayName)") {
-                            appState.startOneClickBrowserSync(for: row.id)
+                            appState.refreshAccountData(for: row.id)
                         }
                     }
                     Divider()
@@ -74,7 +74,7 @@ struct SubscriptionsView: View {
                         appState.openSmartImport()
                     }
                 } label: {
-                    Label("一键同步订阅", systemImage: "arrow.triangle.2.circlepath")
+                    Label("刷新订阅", systemImage: "arrow.triangle.2.circlepath")
                 }
                 .disabled(appState.snapshot.accountRows.isEmpty)
 

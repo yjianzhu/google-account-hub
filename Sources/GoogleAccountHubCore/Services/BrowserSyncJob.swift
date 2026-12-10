@@ -57,10 +57,10 @@ public enum BrowserSyncStatus: String, Sendable, Codable {
         case .pending: "等待同步"
         case .imported: "已同步"
         case .empty: "页面明确显示为空"
-        case .retry: "未能读取，待重试"
-        case .verification: "请在浏览器完成验证后重试"
-        case .identity: "请确认页面当前账号后重试"
-        case .extensionRequired: "连接扩展后继续"
+        case .retry: "稍后自动重试"
+        case .verification: "等待 Google 验证"
+        case .identity: "等待匹配的账号会话"
+        case .extensionRequired: "等待浏览器扩展"
         }
     }
 }
@@ -69,13 +69,18 @@ public struct BrowserSyncJob: Sendable {
     public let id: UUID
     public let accountID: String
     let email: String
-    var claimed = false
+    // Each Chrome profile gets its own one-use ticket and one result per source.
+    var tickets: [UUID: UUID] = [:]
+    var reported: [UUID: Set<BrowserSyncSource>] = [:]
+    private(set) var expired = false
+    public var finished: Bool { expired || statuses.values.allSatisfy(\.successful) }
     var deadline: Date
     public internal(set) var statuses: [BrowserSyncSource: BrowserSyncStatus]
 
     mutating func expireIfNeeded() {
         if Date() >= deadline {
-            statuses = statuses.mapValues { $0 == .pending ? (claimed ? .retry : .extensionRequired) : $0 }
+            expired = true
+            statuses = statuses.mapValues { $0 == .pending ? (tickets.isEmpty ? .extensionRequired : .retry) : $0 }
         }
     }
 }
