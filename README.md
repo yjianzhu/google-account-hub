@@ -6,17 +6,17 @@
 
 - **彻底告别 Chrome 开发者扩展与静态 HTML 抓取**：采用「**1 账号 = 1 独立隔离正版 Chrome Profile + 无头后台 CDP/Playwright 双层采集**」，物理防串号、不碰日常浏览器 Cookie、完整执行 Google SPA 与嵌入 iframe。
 - **登录一次，后续无感知全量同步**：
-  - **桌面端（macOS / Windows / Linux 桌面）**：自动拉起本机正版 Chrome（无自动化标识，完整支持 Passkey / 2FA），登录完成后立即在热会话窗口期无头并行扫全 8 大模块；
+  - **桌面端（macOS / Windows / Linux 桌面）** 启动本机 Chrome，支持 Passkey 和双重验证。登录完成后立即复用会话并行采集已接入的模块。
   - **无头服务器（Linux / NAS / Docker，无 `DISPLAY`）**：WebUI 内置实时安全登录视口（CDP Screencast over WebSocket），登录完成自动关闭视口并在同一热会话实例上立即完成全量采集。
-- **8 大信息模块全量自动覆盖**：
+- **自动同步的账号信息**
   1. 账号身份与会话健康度（`WIZ_global_data` 强校验）
   2. Drive & Google One 细分类存储（Drive / Gmail / Google Photos / 家庭成员各自占用）
-  3. Google AI Ultra / AI Pro 套餐等级、付款人/共享角色与 AI Credits
+  3. Google AI Ultra / AI Pro 套餐等级、付款人/共享角色与 AI Credits 说明
   4. 全渠道订阅（Google Payments + Google Play + YouTube 会员），按原币种分组统计，区分优惠期与常规价
   5. 付款资料地区 (`payments_country`) 与 Google Play 地区 (`play_country`) 双维护
   6. Google 家庭组管理员/成员目录，自动关联 Hub 账号并自动创建共享存储池去重
   7. GCP 项目、结算账号、免费试用/促销赠金余额与到期倒计时（支持控制台无头采集 + 可选官方 REST API 扫描 VM/GPU/盘/IP 闲置风险）
-  8. AGY / AI 额度插件槽位预留
+- [AGY 额度展示与自动同步](docs/ai-quota-sync.md)（方案与评审，桌面 App / IDE 数据源待验证）
 - **本地安全与隐私**：SQLite WAL 存储、AES-256-GCM 信封加密凭证库、默认仅监听 `127.0.0.1` + Origin 防护、脱敏 JSON/CSV 一键导出、删除账号一键彻底销毁隔离 Chrome Profile。
 
 ## 快速开始

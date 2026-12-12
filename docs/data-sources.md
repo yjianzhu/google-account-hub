@@ -18,7 +18,7 @@
 | GCP 实际消费 | 当月/历史费用 | 已配置的 BigQuery Billing Export 表 | `bigquery.readonly` + 强制分区过滤 + `dryRun` + `maximumBytesBilled` | 半自动（V0.3） | 待 V0.3 接入 |
 | GCP 促销赠金 | 原始金额、剩余金额、到期日 | 手工录入（Console Credits 无稳定公开余额 API） | 无公开余额 API | 手工 | 方案确定 |
 | 家庭组与共享池 | 管理员、成员、共享存储/订阅归属 | 手工维护 + `?authuser=` 跳转 | 无公开 API；不信任 `/u/N` 序号 | 手工 / 半自动 | 方案确定 |
-| AGY / AI 额度 | 模型额度与重置时间 | **暂缓（预留 `ServiceAdapter` 槽位，待用户提供方案）** | N/A | 暂缓 | 搁置 |
+| [AGY 额度](ai-quota-sync.md) | 各模型组 5 小时和每周剩余额度、重置时间 | Antigravity 桌面 App / IDE | 需能核对账号归属的只读数据源 | 仅自动同步 | 数据源待验证，尚未接入 |
 
 ---
 
